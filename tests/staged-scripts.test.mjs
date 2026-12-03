@@ -78,20 +78,23 @@ test("stagedScripts: a list of workspace-relative .mjs paths, each once, and non
 
 const LEGACY_DRIFT = 'node "$GITHUB_WORKSPACE/src/drift/prepare-run.mjs" --out /tmp/gh-aw/agent --target-repo "$TARGET_REPO_INPUT" --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN"';
 const LEGACY_IMPLEMENT = 'node "$GITHUB_WORKSPACE/src/drift/prepare-run.mjs" --out /tmp/gh-aw/agent --correlation-id "$CORRELATION_ID" --dry-run "$DRY_RUN"';
+/** The upkeepStrategy of the drift projects that these tests render: what the renderer passes to the Prepare run context step of a drift workflow since SPEC-07 AC16. */
+const STRATEGY = { "docs-site": "content-and-docs-sync", "lab-content": "code-quality-and-improvement-scan" };
+const DRIFT_PREPARE = (key) => `${LEGACY_DRIFT} --upkeep-strategy ${STRATEGY[key]}`;
 
-test("no stagedScripts, or an empty list: the Prepare run context step is what it always was, and nothing is staged", (t) => {
+test("no stagedScripts, or an empty list: the Prepare run context step is what it always was, with the upkeepStrategy of its project, and nothing is staged", (t) => {
   for (const mutate of [undefined, (manifest) => (projectOf(manifest, "docs-site").driftAudit.stagedScripts = [])]) {
     const files = render(t, { mutate });
-    for (const id of ["drift-docs-site", "drift-lab-content"]) assert.equal(prepareStep(files, id).run, LEGACY_DRIFT, id);
+    for (const key of ["docs-site", "lab-content"]) assert.equal(prepareStep(files, `drift-${key}`).run, DRIFT_PREPARE(key), key);
     for (const id of ["implement-docs-site", "implement-lab-content"]) assert.equal(prepareStep(files, id).run, LEGACY_IMPLEMENT, id);
   }
 });
 
 test("a project that declares stagedScripts passes the factory directory and the list to the Prepare run context step of its drift and implement workflows, and no other does", (t) => {
   const files = render(t, { mutate: (manifest) => (projectOf(manifest, "docs-site").driftAudit.stagedScripts = [VALIDATOR, "scripts/lib/check.mjs"]) });
-  assert.equal(prepareStep(files, "drift-docs-site").run, `${LEGACY_DRIFT} --factory-dir . --stage-scripts ${VALIDATOR},scripts/lib/check.mjs`);
+  assert.equal(prepareStep(files, "drift-docs-site").run, `${DRIFT_PREPARE("docs-site")} --factory-dir . --stage-scripts ${VALIDATOR},scripts/lib/check.mjs`);
   assert.equal(prepareStep(files, "implement-docs-site").run, `${LEGACY_IMPLEMENT} --factory-dir . --stage-scripts ${VALIDATOR},scripts/lib/check.mjs`);
-  assert.equal(prepareStep(files, "drift-lab-content").run, LEGACY_DRIFT, "a project that declares none stages none");
+  assert.equal(prepareStep(files, "drift-lab-content").run, DRIFT_PREPARE("lab-content"), "a project that declares none stages none");
   assert.equal(prepareStep(files, "implement-lab-content").run, LEGACY_IMPLEMENT);
 });
 

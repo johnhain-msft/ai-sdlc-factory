@@ -136,9 +136,10 @@ test("stage 2a: the factory moves into node_modules without auth, and each class
   const { legacy, public: publicFleet } = renders();
   const result = diffRenders({ before: legacy, after: publicFleet, stage: "2a" });
   assert.equal(result.ok, true, formatReport(result, { before: legacy.size, after: publicFleet.size }).join("\n"));
-  // D8: in each of the 8 validator commands (the name and the run of the step, in 4 workflows) the three spellings of drift-lib and the whole clause of package.json move
+  // D8: in each of the 8 validator commands (the name and the run of the step, in 4 workflows) the three spellings of drift-lib and the whole clause of package.json move.
+  // D2 counts the scanner step of agent-kit as well, D4a the agent job of the onboarding workflow that runs the onboarding command, and D9 the two places that name it there.
   assert.deepEqual(table(result), {
-    D1: [0, 0], D2: [49, 49], D3: [18, 18], D4a: [9, 9], D5: [0, 0], D6: [0, 0], D7: [4, 4], D8: [32, 32], D9: [1, 1], D10: [0, 0],
+    D1: [0, 0], D2: [50, 50], D3: [18, 18], D4a: [10, 10], D5: [0, 0], D6: [0, 0], D7: [4, 4], D8: [32, 32], D9: [2, 2], D10: [0, 0],
   });
   assert.equal(result.rows.every((row) => row.ok), true);
   assert.deepEqual(result.leftovers, []);
@@ -149,10 +150,10 @@ test("stage 2b: the private factory adds the auth, one token step for each place
   const result = diffRenders({ before: legacy, after: privateFleet, stage: "2b" });
   assert.equal(result.ok, true, formatReport(result, { before: legacy.size, after: privateFleet.size }).join("\n"));
   assert.deepEqual(table(result), {
-    D1: [0, 0], D2: [49, 49], D3: [18, 18], D4a: [9, 9], D4b: [28, 28], D5: [0, 0], D6: [0, 0], D7: [4, 4], D8: [32, 32], D9: [1, 1], D10: [0, 0],
+    D1: [0, 0], D2: [50, 50], D3: [18, 18], D4a: [10, 10], D4b: [29, 29], D5: [0, 0], D6: [0, 0], D7: [4, 4], D8: [32, 32], D9: [2, 2], D10: [0, 0],
   });
   const tokens = [...privateFleet.values()].reduce((sum, text) => sum + (text.match(/id: factory_token/g) ?? []).length, 0);
-  assert.equal(tokens, 28, "token steps added == factory install steps: the 19 of the plain jobs and the router, and the 9 that the agent jobs gained");
+  assert.equal(tokens, 29, "token steps added == factory install steps: the 19 of the plain jobs and the router, and the 10 that the agent jobs gained");
 });
 
 test("a stage allows only its own classes: the auth is not allowed at 2a, the relocation not at 1, and a public render is not a private one at 2b", () => {
@@ -165,7 +166,7 @@ test("a stage allows only its own classes: the auth is not allowed at 2a, the re
   assert.ok(early.leftovers.some((entry) => /node_modules\/ai-sdlc-factory/.test(entry.diff)));
   const missing = diffRenders({ before: legacy, after: publicFleet, stage: "2b" });
   assert.equal(missing.ok, false);
-  assert.match(missing.problems.join("\n"), /D4b .*rewrote 0 time\(s\), but its pattern occurs 28 time\(s\)/);
+  assert.match(missing.problems.join("\n"), /D4b .*rewrote 0 time\(s\), but its pattern occurs 29 time\(s\)/);
   assert.match(missing.problems.join("\n"), /not a private factory/);
   assert.throws(() => diffRenders({ before: legacy, after: legacy, stage: "3" }), /unknown stage '3'/);
 });
@@ -531,7 +532,7 @@ test("diff and selftest answer with exit codes: 0 when the renders agree, 1 when
   const base = ["diff", "--before", path.join(root, "legacy"), "--after"];
   const agree = await run([...base, path.join(root, "public"), "--stage", "2a"]);
   assert.equal(agree.code, 0);
-  assert.ok(agree.lines.some((line) => /^D2 +49 +49 +ok/.test(line)) && agree.lines.at(-1).startsWith("RESULT: the renders agree"));
+  assert.ok(agree.lines.some((line) => /^D2 +50 +50 +ok/.test(line)) && agree.lines.at(-1).startsWith("RESULT: the renders agree"));
   const differ = await run([...base, path.join(root, "public"), "--stage", "1"]);
   assert.equal(differ.code, 1);
   assert.match(differ.lines.at(-1), /^RESULT: NOT EQUAL/);
@@ -563,10 +564,10 @@ test("L2: the old shape, the public factory and the private one all compile unde
   for (const [rel, text] of committedLocks()) assert.equal(locks.private.get(rel), text, `${rel}: a lock made by the command is the lock that the reconciler wrote`);
   const publicResult = diffRenders({ before: locks.legacy, after: locks.public, stage: "2a" });
   assert.equal(publicResult.ok, true, formatReport(publicResult, { before: 13, after: 13 }).join("\n"));
-  assert.deepEqual([table(publicResult).D2, table(publicResult).D3, table(publicResult).D4a, table(publicResult).D10], [[48, 48], [18, 18], [9, 9], [13, 13]]);
+  assert.deepEqual([table(publicResult).D2, table(publicResult).D3, table(publicResult).D4a, table(publicResult).D10], [[49, 49], [18, 18], [10, 10], [13, 13]]);
   const privateResult = diffRenders({ before: locks.legacy, after: locks.private, stage: "2b" });
   assert.equal(privateResult.ok, true, formatReport(privateResult, { before: 13, after: 13 }).join("\n"));
-  assert.deepEqual(table(privateResult).D4b, [27, 27], "token steps added == factory install steps, 27 in the locks");
+  assert.deepEqual(table(privateResult).D4b, [28, 28], "token steps added == factory install steps, 28 in the locks");
   assert.equal(diffRenders({ before: locks.legacy, after: locks.private, stage: "2a" }).ok, false);
   assert.equal(selfTest(locks.legacy).ok, true, "the self test works on locks too");
   const refused = await run(["compile", "--render", path.join(root, "render-legacy"), "--out", path.join(root, "locks-again"), "--expect-version", "v0.0.1"]);

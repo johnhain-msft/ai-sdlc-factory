@@ -14,7 +14,7 @@ Your lockfile records the factory as `git+ssh://git@github.com/<owner>/ai-sdlc-f
 2. `package.json` of your orchestrator depends on the factory at a release tag, and the lockfile is committed:
 
    ```json
-   "dependencies": { "ai-sdlc-factory": "github:<owner>/ai-sdlc-factory#v0.2.0" }
+   "dependencies": { "ai-sdlc-factory": "github:<owner>/ai-sdlc-factory#v0.3.0" }
    ```
 
 3. `sdlc.yaml` says where the factory comes from:
@@ -67,10 +67,13 @@ Every job that has to install the factory gets two steps: one that mints the tok
 | The router, `cascade-router.yml` | yes |
 | The `escalate_failure` job of drift and implementation workflows, and `escalate_failure` and `finalize_poll_state` of cascade workflows | yes |
 | Agent jobs of drift workflows, implementation workflows and AI-adaptation cascades | yes, as the first `pre-agent-steps` entry: they run factory scripts on the host, outside the agent's sandbox |
+| The agent job of the onboarding workflow | yes, as the first `pre-agent-steps` entry: it runs `sdlc-onboard` on the host. A factory that is the workspace itself has no install step in any agent job, and the command needs the dependencies of the package, so install the factory as a dependency of your orchestrator, as the [README](../README.md#install) describes |
 | The agent job of a mechanical cascade | only when a manifest command contains `<factory>` or `<factory-dir>` |
 | gh-aw's own jobs (`activation`, `detection`, `safe_outputs`, `conclusion`) | no |
 
 The agent itself calls nothing from the factory. It reads the files that the pre-agent steps wrote. It can see the installed package as it could see any file of the workspace, which is why a validator that the agent must not change is [staged](manifest.md#staged-scripts) as a read-only copy and compared before it runs.
+
+The failure jobs do not depend on that install: the last step of each of them, the zero-install fallback, uses `gh api` and `jq` and no package, so a job whose install failed still opens or updates its deduplicated `[sdlc-failure]` issue.
 
 The checkout of the custom jobs of drift, implementation and cascade workflows holds only `package.json`, `package-lock.json` and the manifest, as non-cone patterns: cone mode takes directories only, so listing files there would fail the job. The router checks out the whole repository, because it runs your preflight commands from it.
 
@@ -90,11 +93,13 @@ Do it in this order, because the reverse breaks the running workflows:
 | Failure | What happens | What to do |
 | --- | --- | --- |
 | The App is not installed on the factory repository | The token step fails with a 404 in the first step of the job, before the agent runs. | `sdlc-bootstrap` checks for this up front. Install the App on the repository and re-run. |
-| The factory cannot be installed in `escalate_failure` or `finalize_poll_state` | No failure issue is opened for that failure. This is a known limitation. The red job in the Actions run is the signal. | Watch the Actions tab; check the installation if one of these jobs fails at the install step. |
+| The factory cannot be installed in `escalate_failure` or `finalize_poll_state` | The last step of the job, which needs only `gh` and `jq`, opens or updates the deduplicated `[sdlc-failure]` issue; the red install step in the Actions run says why the install failed. | Read the failed step of the run, and check the installation if it was the install. |
 | The release tag is moved or deleted after you locked it | Nothing: the lockfile pins the commit. | Keep release tags immutable. A tag ruleset can enforce it where your plan offers rulesets. |
 | The factory repository is renamed or transferred | The old URL may redirect, but `factory.source`, the token's `repositories` and `package.json` name the old repository. | Change `factory.source` and `package.json` together, run `npm install` and `sdlc-reconcile`, and commit the lockfile and the workflows in one change. |
 | The npm registry cannot be reached | `npm ci` fails for the factory's registry dependencies (`ajv`, `yaml` and `libsodium-wrappers`). | Retry; nothing in the factory depends on the registry beyond that. |
 
-## Known limitation: the onboarding workflow
+## The onboarding workflow
 
-The generated `sdlc-onboard` workflow tells its agent to run `sdlc-onboard`, but the workflow does not yet install the factory or the gh-aw CLI, does not hand the App's credentials to a step that runs the command, and gives the agent no network access. The command therefore cannot complete inside the workflow. Run `sdlc-onboard` from your own machine, as described in the [README](../README.md#sdlc-onboard).
+The generated `sdlc-onboard` workflow runs `sdlc-onboard` on the runner, in its `pre-agent-steps`, so the command has the App's credentials and the gh-aw CLI that the agent's sandbox does not. The steps are the install of the factory (the token step and the install that this page describes, for a private factory), an isolated gh-aw 1.2.2 CLI in `/tmp/gh-aw-cli`, a step that names the repositories of the token from the dispatch inputs, the installation token of the App for the central repository and those repositories (`contents: read` and `actions-variables: write`), and the step that records the inputs and runs the command. The App's private key and the token are in the environment of that last step alone: not in its script, not in `$GITHUB_ENV`, and not in the agent's container. The agent has no network and no `gh`; it reviews what the command wrote, commits the manifest and the instruction files, and opens the pull request.
+
+The token is minted for the orchestrator's owner, so a private repository of another owner cannot be onboarded from the workflow: run `sdlc-onboard` from your own machine, as described in the [README](../README.md#sdlc-onboard).

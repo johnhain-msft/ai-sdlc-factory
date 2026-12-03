@@ -1,5 +1,5 @@
 // Opt-in: the real gh-aw compiler on the committed workflows. The rest of the suite is offline; this file runs
-// only with SDLC_REAL_GH_AW=1 and a gh-aw CLI of v1.0.1 or newer (honouring XDG_DATA_HOME for an isolated install).
+// only with SDLC_REAL_GH_AW=1 and a gh-aw CLI of v1.2.2 or newer (honouring XDG_DATA_HOME for an isolated install).
 //
 //   SDLC_REAL_GH_AW=1 node --test tests/s1/compile.test.mjs
 import assert from "node:assert/strict";
@@ -16,10 +16,10 @@ const requested = process.env.SDLC_REAL_GH_AW === "1";
 const env = ghAwEnvironment(process.env);
 const version = requested ? spawnSync("gh", ["aw", "version"], { env, encoding: "utf8", timeout: 60000 }) : null;
 const installed = version?.stdout.match(/v?(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number) ?? null;
-const usable = installed !== null && (installed[0] > 1 || (installed[0] === 1 && (installed[1] > 0 || installed[2] >= 1)));
+const usable = installed !== null && (installed[0] > 1 || (installed[0] === 1 && (installed[1] > 2 || (installed[1] === 2 && installed[2] >= 2))));
 const skip = !requested ? "set SDLC_REAL_GH_AW=1 to run the real compiler" : false;
 before(() => {
-  if (requested) assert.ok(usable, `gh aw >= v1.0.1 is required, found ${installed?.join(".") ?? "none"}: ${version?.stderr ?? ""}`);
+  if (requested) assert.ok(usable, `gh aw >= v1.2.2 is required, found ${installed?.join(".") ?? "none"}: ${version?.stderr ?? ""}`);
 });
 
 function scratchRepository() {

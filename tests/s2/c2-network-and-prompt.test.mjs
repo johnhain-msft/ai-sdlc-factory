@@ -1,9 +1,11 @@
 // AC3: contract C2 request, derived configuration. The literal hostnames of knowledgeSources.watchUrls and of citedPages.hosts are in
 // network.allowed (no wildcard), the prompt body carries the instruction text and the upkeepStrategy value, the frontmatter has exactly the
-// twelve keys, and pre-agent-steps holds the factory install followed by exactly the five S2 steps in order (AC41), then the dependencies of the
+// twelve keys, and pre-agent-steps holds the factory install followed by exactly the five S2 steps in order (AC41), the scanner of the project's
+// upkeep strategy between the snapshot and the upload of the watch index when the strategy has one (SPEC-07 AC16), then the dependencies of the
 // target only for a project whose agentSandbox asks for it.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { STRATEGY_SCANNERS } from "../../src/lib/upkeep-strategies.mjs";
 import { abs, customJobsOf, DRIFT_KEYS, driftPreset, driftWorkflow, factoryScriptPath, presetManifest, readText, renderedVerifyCommands } from "./helpers/fixtures.mjs";
 
 const TWELVE_KEYS = ["checkout", "concurrency", "engine", "jobs", "mcp-servers", "network", "on", "permissions", "post-steps", "pre-agent-steps", "safe-outputs", "tools"];
@@ -32,7 +34,7 @@ for (const key of DRIFT_KEYS) {
     for (const pattern of audit.knowledgeSources.packageManifests) assert.ok(body.includes(`\`${pattern}\``), `the prompt lists the pattern ${pattern}`);
   });
 
-  test(`AC3: drift-${key}.md has exactly the twelve top-level keys and the five S2 pre-agent-steps in order, and after them the dependency install only when its project asks for it`, () => {
+  test(`AC3: drift-${key}.md has exactly the twelve top-level keys and the five S2 pre-agent-steps in order, the scanner of its strategy before the upload when it has one, and after them the dependency install only when its project asks for it`, () => {
     const { frontmatter } = driftWorkflow(key);
     assert.deepEqual(Object.keys(frontmatter).sort(), TWELVE_KEYS);
     const [factoryToken, factoryInstall, ...steps] = frontmatter["pre-agent-steps"];
@@ -44,16 +46,25 @@ for (const key of DRIFT_KEYS) {
     assert.equal(factoryInstall.env.GIT_TERMINAL_PROMPT, "0");
     const project = driftPreset(key);
     const installs = project.driftAudit.agentSandbox?.installDependencies === true;
-    assert.equal(steps.length, installs ? 6 : 5, installs ? "the five S2 steps and the install" : "exactly five pre-agent steps");
+    const scanner = STRATEGY_SCANNERS[project.driftAudit.upkeepStrategy];
+    assert.equal(steps.length, 5 + (scanner ? 1 : 0) + (installs ? 1 : 0), "the five S2 steps, the scanner of the strategy when it has one, and the install when the project asks for it");
     assert.ok(steps[0].run.startsWith(`node "${factoryScriptPath("drift", "prepare-run.mjs")}"`), steps[0].run);
+    assert.ok(steps[0].run.includes(` --upkeep-strategy ${project.driftAudit.upkeepStrategy}`), "the run context records the strategy of the project (SPEC-07 AC16)");
     assert.ok(steps[1].run.startsWith(`node "${factoryScriptPath("drift", "dedupe-open-prs.mjs")}"`), steps[1].run);
     assert.ok(steps[2].run.startsWith(`node "${factoryScriptPath("drift", "previous-watch-index.mjs")}"`), steps[2].run);
     assert.ok(steps[3].run.startsWith(`node "${factoryScriptPath("snapshot-watch-sources.mjs")}"`), steps[3].run);
     assert.ok(steps[3].run.includes(" --previous /tmp/gh-aw/agent/previous"), "the snapshot compares with the index that the step before it fetched");
-    assert.deepEqual([steps[4].uses, steps[4].if, steps[4].with.name], ["actions/upload-artifact@v4", "inputs.dry_run != true", `sdlc-watch-index-${key}`], "the index of a run that is not a dry run is kept for the next one");
+    let upload = 4;
+    if (scanner) {
+      assert.equal(steps[4].name, scanner.step, "the scanner runs right after the snapshot and before the upload of the watch index");
+      assert.ok(steps[4].run.startsWith(`node "${factoryScriptPath(...scanner.script.slice("src/".length).split("/"))}" --out /tmp/gh-aw/agent --checkout ${project.repo.split("/")[1]}`), steps[4].run);
+      assert.equal(steps[4].run.includes(" --previous /tmp/gh-aw/agent/previous"), scanner.previous, "only the dependency scan compares with the previous run");
+      upload = 5;
+    }
+    assert.deepEqual([steps[upload].uses, steps[upload].if, steps[upload].with.name], ["actions/upload-artifact@v4", "inputs.dry_run != true", `sdlc-watch-index-${key}`], "the index of a run that is not a dry run is kept for the next one");
     assert.equal(steps.filter((step) => String(step.run).includes("snapshot-watch-sources.mjs")).length, 1, "one snapshot invocation covers every watchUrls, packageManifests and citedPages entry");
     if (installs) {
-      assert.deepEqual(steps[5], { name: "Install target checkout dependencies for in-sandbox validation", "working-directory": project.repo.split("/")[1], run: "npm ci --ignore-scripts" });
+      assert.deepEqual(steps[upload + 1], { name: "Install target checkout dependencies for in-sandbox validation", "working-directory": project.repo.split("/")[1], run: "npm ci --ignore-scripts" });
     }
     assert.deepEqual(Object.keys(customJobsOf(frontmatter.jobs)), ["escalate_failure", "implement_report"], "jobs holds only escalate_failure and implement_report besides the built-in guards");
     const start = frontmatter.jobs.implement_report;

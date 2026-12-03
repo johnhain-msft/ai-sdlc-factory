@@ -9,7 +9,7 @@ The package `exports` map is the boundary. A deep import such as `ai-sdlc-factor
 | `ai-sdlc-factory/script-kit` | Scripts that live in your orchestrator repository: classifiers, helpers, anything a manifest command runs. |
 | `ai-sdlc-factory/drift-lib` | A script that is [staged](manifest.md#staged-scripts) so that the agent cannot change it. |
 | `ai-sdlc-factory/reconcile` | Rendering and reconciling a fleet from code instead of from `sdlc-reconcile`. |
-| `ai-sdlc-factory/schemas/*` | The JSON schemas, for editors and validators: `sdlc.schema.json` (the manifest), `sdlc-routing.schema.json`, `bootstrap-summary-report.schema.json`, `drift-compile-ack.schema.json` and `github-pull-request-response.schema.json`. |
+| `ai-sdlc-factory/schemas/*` | The JSON schemas, for editors and validators: `sdlc.schema.json` (the manifest), `sdlc-module.schema.json` (the marker file that a module repository ships), `sdlc-ui-contract.schema.json` (the document that a module serves to a UI), `sdlc-routing.schema.json`, `bootstrap-summary-report.schema.json`, `drift-compile-ack.schema.json` and `github-pull-request-response.schema.json`. |
 | `ai-sdlc-factory/package.json` | Reading the version and finding the package directory. |
 
 The package also installs three commands, [`sdlc-bootstrap`, `sdlc-onboard` and `sdlc-reconcile`](../README.md#commands).
@@ -20,9 +20,9 @@ The project follows semantic versioning. Before 1.0.0 a minor release may break 
 
 These are the public surface:
 
-1. The manifest schema (`schemas/sdlc.schema.json`) and the routing schema.
+1. The manifest schema (`schemas/sdlc.schema.json`), the routing schema, and the schemas of the module marker and of the UI contract, which carry their own version strings (`sdlc-module/v1` as the optional `schemaVersion` of a marker, `sdlc-ui-contract/v1` as the `contractVersion` of a UI document).
 2. The reconcile request (nine closed keys) and the JSON that `sdlc-bootstrap`, `sdlc-onboard` and `sdlc-reconcile` print, with their flags and exit codes (0 success, 1 failure, 2 a usage error).
-3. The run-time contract of the rendered workflows: the flags, environment variables and exit codes of the scripts that committed workflows call (`prepare-run`, `dedupe-open-prs`, `previous-watch-index`, `snapshot-watch-sources`, `read-report`, `escalate-gate-failure`, `route-upstream`, `update-poll-state`, `ai-pull-request-result` and `verify-immutable-gates`), and the shape of the sync-state variable. A workflow that you committed with one release has to run with the next one until you regenerate it.
+3. The run-time contract of the rendered workflows: the flags, environment variables and exit codes of the scripts that committed workflows call (`prepare-run`, `dedupe-open-prs`, `previous-watch-index`, `snapshot-watch-sources`, `scan-dependencies`, `scan-code-quality`, `read-report`, `escalate-gate-failure`, `route-upstream`, `update-poll-state`, `ai-pull-request-result` and `verify-immutable-gates`), and the shape of the sync-state variable. A workflow that you committed with one release has to run with the next one until you regenerate it.
 4. The names exported by the three modules below.
 
 The text of the rendered workflows is **not** public. It can change in any release; regenerate and review the diff.

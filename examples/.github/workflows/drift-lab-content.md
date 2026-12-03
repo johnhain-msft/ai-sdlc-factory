@@ -78,7 +78,7 @@ pre-agent-steps:
       CORRELATION_ID: ${{ inputs.correlation_id }}
       EXTRA_INSTRUCTIONS: ${{ inputs.extra_instructions }}
       DRY_RUN: ${{ inputs.dry_run }}
-    run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/prepare-run.mjs" --out /tmp/gh-aw/agent --target-repo "$TARGET_REPO_INPUT" --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN" --factory-dir node_modules/ai-sdlc-factory --stage-scripts scripts/validate-example.mjs
+    run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/prepare-run.mjs" --out /tmp/gh-aw/agent --target-repo "$TARGET_REPO_INPUT" --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN" --upkeep-strategy content-and-docs-sync --factory-dir node_modules/ai-sdlc-factory --stage-scripts scripts/validate-example.mjs
   - name: Deduplicate open pull requests
     env:
       CONFIGURED_TARGET_REPO: example-org/lab-content

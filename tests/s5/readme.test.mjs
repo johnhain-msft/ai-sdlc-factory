@@ -252,13 +252,13 @@ test("the PowerShell blocks of the README parse", { skip: powershell ? false : "
 // Limitations, development, license and the order of the sections
 // ---------------------------------------------------------------------------------------------------------------------
 
-test("the README lists the known limitations: the onboarding workflow, and the install that fails without an issue", () => {
+test("the README lists the known limitations: what the token of the onboarding workflow covers, and nothing that the onboarding steps and the zero-install fallbacks fixed", () => {
   const body = section("Known limitations");
-  assert.match(body, /The onboarding workflow cannot complete on its own/);
-  assert.match(body, /installs neither the factory nor the gh-aw CLI/);
+  assert.match(body, /The token of the onboarding workflow covers one owner/);
   assert.match(body, /Run `sdlc-onboard` from your machine/);
-  assert.match(body, /`escalate_failure` or `finalize_poll_state`/);
+  for (const fixed of [/cannot complete on its own/, /installs neither the factory nor the gh-aw CLI/, /`escalate_failure` or `finalize_poll_state`/, /silent in two jobs/]) assert.doesNotMatch(body, fixed);
   assert.match(read("docs", "architecture.md"), /Run `sdlc-onboard` from your own machine/);
+  assert.match(read("docs", "architecture.md"), /zero-install fallback/, "the failure jobs' fallback is documented where the install is");
 });
 
 test("the development commands of the README are commands of this repository", () => {

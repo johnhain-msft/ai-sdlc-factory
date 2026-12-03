@@ -31,7 +31,7 @@ The factory is not a template to fork. Your orchestrator repository is an ordina
      "name": "my-orchestrator",
      "private": true,
      "dependencies": {
-       "ai-sdlc-factory": "github:<owner>/ai-sdlc-factory#v0.2.0"
+       "ai-sdlc-factory": "github:<owner>/ai-sdlc-factory#v0.3.0"
      }
    }
    ```
@@ -115,6 +115,10 @@ Points the orchestrator at one more repository. The repository may also be given
 
 `APP_CLIENT_ID` and `APP_PRIVATE_KEY` have to be set: the command needs the App's slug. Review the result before you commit it.
 
+A repository can say how it is onboarded with a data-only marker file at its root, `.sdlc-module.yaml` or `.sdlc-module.json` (`sdlc-module/v1`, validated against [`schemas/sdlc-module.schema.json`](schemas/sdlc-module.schema.json)): its `moduleType`, its `projects` and `dependencyEdges`, its `verifyCommands`, and optionally `publishHooks` and `memoryPackPath`. The command only parses the marker as data, runs nothing of the repository and writes nothing to it, and a flag on the command line wins over the marker. A repository without a marker is inspected as before.
+
+The `sdlc-onboard` workflow that the reconciler generates runs the same command on the runner, before its agent starts, with an installation token of the App and an isolated gh-aw CLI. The agent reviews what the command wrote, commits the manifest and the instructions, and opens the pull request.
+
 ### sdlc-reconcile
 
 ```text
@@ -133,8 +137,11 @@ Renders the workflows from the manifest that the request names, compiles them wi
 | `dependencyEdges` | Edges from an upstream repository to a downstream repository, `mechanical` or `ai-adaptation`, with the commands to run and the files a change may touch. |
 | `factory` | Where the factory package is installed, and whether jobs need a token to install it. |
 | `state`, `dedupe`, `prompts`, `onboarding`, `protectedFilesExclude` | How the sync state is spelled, how duplicate pull requests are recognized, wording of the prompts, what onboarding takes for a provenance file, and files that pull requests may change. |
+| `observability`, `budgets` | OpenTelemetry export of the spans of the generated workflows, and AI-credit guardrails for a run, a day and the threat-detection job (gh-aw 1.2.2 or newer). A project's `driftAudit` and an edge can lay their own over them, and `sdlc-bootstrap` writes the matching repository variables. |
 
-[The manifest reference](docs/manifest.md) documents every key, with an example for each.
+[The manifest reference](docs/manifest.md) documents every key, with an example for each, among them `memoryPack`, which loads an approved SCNS memory pack read-only before the agent of a project or an edge starts, and the work lists that the `dependency-and-pattern-modernization` and `code-quality-and-improvement-scan` strategies build from the target checkout.
+
+The package also publishes [`schemas/sdlc-ui-contract.schema.json`](schemas/sdlc-ui-contract.schema.json), the `sdlc-ui-contract/v1` document that a module serves to a UI or to a static page: four read views (`summary`, `approvals`, `activity`, `metrics`) and the declarative descriptors of the actions that a UI may trigger. The UI is never the authority: every action is enforced by the module or the platform behind it.
 
 ## Updating
 
@@ -180,8 +187,7 @@ This repository is also a gh-aw package. Its `aw.yml` installs a seed of the onb
 
 ## Known limitations
 
-- **The onboarding workflow cannot complete on its own.** The generated `sdlc-onboard` workflow tells its agent to run `sdlc-onboard`, but it installs neither the factory nor the gh-aw CLI, passes no App credentials to a step that runs the command, and gives the agent no network access. Run `sdlc-onboard` from your machine.
-- **A failing install is silent in two jobs.** If the factory cannot be installed in the `escalate_failure` or `finalize_poll_state` job of a workflow, no failure issue is opened for that failure. The failing job in the Actions run is the signal.
+- **The token of the onboarding workflow covers one owner.** The workflow runs `sdlc-onboard` with an App token that is minted for the repositories of the orchestrator's owner, so a private repository of another owner is out of its reach. Run `sdlc-onboard` from your machine for one.
 
 ## Development
 

@@ -46,8 +46,8 @@ test("the factory token appears only in the environment of the install step, and
   const files = render(t, VARIANTS["private factory"]);
   const steps = everyStep(files);
   const holders = steps.filter(({ step }) => JSON.stringify(step).includes("factory_token.outputs.token"));
-  // one install step in each of: 2 drift + 2 implement escalate jobs, 2 cascades x 2 custom jobs, the router, and the agent jobs of 2 drift, 2 implement and 1 AI cascade
-  assert.equal(holders.length, 4 + 4 + 1 + 5);
+  // one install step in each of: 2 drift + 2 implement escalate jobs, 2 cascades x 2 custom jobs, the router, and the agent jobs of 2 drift, 2 implement, 1 AI cascade and the onboarding workflow
+  assert.equal(holders.length, 4 + 4 + 1 + 6);
   for (const { file, where, step } of holders) {
     assert.equal(step.name, "Install the factory", `${file} ${where}`);
     assert.equal(JSON.stringify({ ...step, env: undefined }).includes("factory_token"), false, `${file} ${where}: only env may carry the token`);
@@ -67,7 +67,7 @@ test("the factory token appears only in the environment of the install step, and
 test("the factory token step asks for read access to one repository and is never told to skip its revocation", (t) => {
   const files = render(t, VARIANTS["private factory"]);
   const tokens = everyStep(files).filter(({ step }) => step.id === "factory_token");
-  assert.equal(tokens.length, 14);
+  assert.equal(tokens.length, 15, "one for each place that installs the factory, the onboarding workflow's agent job included");
   for (const { file, where, step } of tokens) {
     assert.equal(step.with.repositories, "ai-sdlc-factory", `${file} ${where}`);
     assert.equal(step.with.owner, "example-org");

@@ -201,8 +201,8 @@ const requested = process.env.SDLC_REAL_GH_AW === "1";
 const env = ghAwEnvironment(process.env);
 const version = requested ? spawnSync("gh", ["aw", "version"], { env, encoding: "utf8" }) : null;
 const installed = version?.stdout.match(/v?(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number) ?? null;
-const usable = installed !== null && (installed[0] > 1 || (installed[0] === 1 && (installed[1] > 0 || installed[2] >= 1)));
-const skip = !requested ? "set SDLC_REAL_GH_AW=1 to run the real compiler" : !usable ? `gh aw >= v1.0.1 is required, found ${installed?.join(".") ?? "none"}` : false;
+const usable = installed !== null && (installed[0] > 1 || (installed[0] === 1 && (installed[1] > 2 || (installed[1] === 2 && installed[2] >= 2))));
+const skip = !requested ? "set SDLC_REAL_GH_AW=1 to run the real compiler" : !usable ? `gh aw >= v1.2.2 is required, found ${installed?.join(".") ?? "none"}` : false;
 
 test("AC37: with the real gh-aw compiler, two runs of the reconciler leave git diff --exit-code .github/workflows at 0", { skip }, async () => {
   const workspace = copyOfRepository({ strictOnlyAwJson: true });

@@ -4,7 +4,7 @@
 //
 //   node tools/render-diff.mjs render  --instance <dir> --request <file> --out <dir> [--engine <dir>]
 //        renders <dir> (its sdlc.yaml and instructions/) with renderFleet() of the engine, and writes the files that it returns under --out
-//   node tools/render-diff.mjs compile --render <dir> --out <dir> [--actions-lock <file>] [--expect-version <v1.0.1>]
+//   node tools/render-diff.mjs compile --render <dir> --out <dir> [--actions-lock <file>] [--expect-version <v1.2.2>]
 //        compiles the workflow sources of a render with `gh aw compile --strict --purge --json` in a scratch git repository, and writes the locks under --out
 //   node tools/render-diff.mjs diff    --before <dir> --after <dir> --stage 0|1|2a|2b [--engine <dir>] [--package <name>] [--factory-dir <dir>]
 //                                      [--manifest-path <path>] [--instance-scripts <name.mjs,...>]
@@ -157,8 +157,12 @@ const AGENT_SECTIONS = ["pre-steps", "pre-agent-steps", "steps", "post-steps"];
 /** The script path of a match, without the sentence punctuation that can follow it in a prompt. */
 const pathOf = (match) => match.replace(/[./]+$/, "");
 
-/** True when a string runs a script of the engine from the workspace's src/ (the old shape): the agent job that runs it needs the factory installed. */
+/** The onboarding command is a script of the factory too: the agent job that runs it on its host needs the install step in the same way as one that runs a script of src/. */
+const ONBOARD_COMMAND = "node bin/sdlc-onboard.mjs";
+
+/** True when a string runs a script of the engine from the workspace's src/ (the old shape), or the onboarding command: the agent job that runs it needs the factory installed. */
 function runsEngineScript(text, context) {
+  if (text.includes(ONBOARD_COMMAND)) return true;
   for (const match of text.matchAll(ENGINE_PATH)) {
     const relative = pathOf(match[1]);
     if (!context.instanceScripts.has(relative) && context.engineHas(relative)) return true;

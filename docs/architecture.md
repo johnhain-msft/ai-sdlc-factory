@@ -43,7 +43,7 @@ Three commands run it: `sdlc-reconcile` runs it alone, `sdlc-bootstrap` runs it 
 | `cascade-mechanical-<edgeId>.md` | `mechanical` edge | Runs the edge's import commands in the downstream and opens a pull request. |
 | `cascade-ai-<edgeId>.md` | `ai-adaptation` edge | An agent adapts the downstream to the upstream change, then the immutable gates verify its work. |
 | `cascade-router.yml` | manifest | The router: a plain Actions workflow, not an agent. |
-| `sdlc-onboard.md` | manifest | Asks an agent to run `sdlc-onboard` for one more repository (see [known limitations](#known-limitations)). |
+| `sdlc-onboard.md` | manifest | Runs `sdlc-onboard` on the runner for one more repository, then asks an agent to review what it wrote and open the pull request (see [known limitations](#known-limitations)). |
 | `aw.json` | manifest | gh-aw's repository configuration: strict mode, and the protected-files exclusions. |
 
 Each `.md` is compiled by gh-aw into a `.lock.yml`, which is the file that GitHub runs. Commit both, and never edit them: change the manifest and run `sdlc-reconcile`. The text of the files can change from release to release; the [API page](api.md) says what is stable.
@@ -65,7 +65,7 @@ It writes the state at most once, last, and only when a field other than `update
 
 ## Drift and implement
 
-A drift workflow runs on its schedule (or manually, with an optional dry-run). Before the agent starts, host steps prepare its inputs: the run context, a list of open pull requests that it must not duplicate, the watch index of the previous run, and snapshots of the watched URLs and package manifests. The agent works inside a sandbox with a bash allowlist and only the network hosts that the manifest names. It can publish only through two safe outputs: one `create_pull_request` (to the target repository, never merged by the workflow) and one `create_issue` for the drift report. After the agent, your `verifyCommands` run as post-steps; a failure fails the run and `escalate_failure` opens a gate-failure issue.
+A drift workflow runs on its schedule (or manually, with an optional dry-run). Before the agent starts, host steps prepare its inputs: the run context, a list of open pull requests that it must not duplicate, the watch index of the previous run, and snapshots of the watched URLs and package manifests. For the two strategies that work from the code of the target, `dependency-and-pattern-modernization` and `code-quality-and-improvement-scan`, one more host step then reads the checkout, without running any of it, and writes the work list of the strategy at the top of `changes.md`; see the [upkeep strategies](manifest.md#upkeep-strategies). The agent works inside a sandbox with a bash allowlist and only the network hosts that the manifest names. It can publish only through two safe outputs: one `create_pull_request` (to the target repository, never merged by the workflow) and one `create_issue` for the drift report. After the agent, your `verifyCommands` run as post-steps; a failure fails the run and `escalate_failure` opens a gate-failure issue. When the checkout, the install or the script of that job fails, its last step (the zero-install fallback), which needs only `gh` and `jq`, opens or updates the same deduplicated `[sdlc-failure]` issue, so the failure is not lost with the install.
 
 When a report is filed, the drift workflow dispatches `implement-<projectKey>` with the report's number. The implementation workflow reads the report, opens the source of each item under `## Recommended` and `## Could not confirm` before it decides the item, and opens one pull request that closes the report.
 
@@ -77,7 +77,7 @@ A **mechanical** edge needs no judgement for the change itself: its agent job ru
 
 An **AI-adaptation** edge captures evidence first: the upstream diff, the output of each preflight command and the open pull request of the edge. The agent decides whether anything must change, edits only the files in `allowedFiles`, runs the edge's deterministic commands, commits, and opens the pull request. Its shell runs only what its allowlist names: a base list of commands that read, `git`, `cd`, the first word of each of the edge's commands and the `agentSandbox.bashCommands` of the edge. It refuses a redirection or a heredoc, so the agent writes files with the edit tool. `model` on the edge sets the model of the agent. When it has finished, `verify-immutable-gates` runs on the host and fails the run if the agent touched the guard rails of the downstream: paths in `zeroDiffPaths`, the locked parts of the companion test files, or constructs that the gate bans (a skipped test, a mocked module, a changed locked constant). It runs the downstream's own checks in a separate process under frozen intrinsics.
 
-After the agent job, two plain jobs finish the run: `finalize_poll_state` verifies that the pull request on the edge's branch records the target commit and updates the state, and `escalate_failure` records a failure and opens the deduplicated failure issue.
+After the agent job, two plain jobs finish the run: `finalize_poll_state` verifies that the pull request on the edge's branch records the target commit and updates the state, and `escalate_failure` records a failure and opens the deduplicated failure issue. Each of them ends with a step that needs neither node nor the factory: when the install or the script before it failed, it opens or updates the same issue with `gh` and `jq`.
 
 ## The GitHub App
 
@@ -162,6 +162,5 @@ The digests make an accident visible. They do not hide anything from someone who
 
 ## Known limitations
 
-- **The onboarding workflow cannot complete on its own.** The generated `sdlc-onboard` workflow tells its agent to run `sdlc-onboard`, but the workflow installs neither the factory nor the gh-aw CLI, does not pass the App's credentials to a step that runs the command, and gives the agent no network access. Run `sdlc-onboard` from your own machine.
-- **No failure issue when the factory cannot be installed** in `escalate_failure` or `finalize_poll_state`. The failing job in the Actions run is the signal.
+- **The token of the onboarding workflow covers one owner.** The workflow runs `sdlc-onboard` with an App token that is minted for the repositories of the orchestrator's owner (the central repository, the repository to onboard and its downstream), so a private repository of another owner is out of its reach. Run `sdlc-onboard` from your own machine for one.
 - **Dependabot and Renovate** have not been checked with npm git dependencies. Update the factory by hand, as the [README](../README.md#updating) describes.

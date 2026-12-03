@@ -201,7 +201,9 @@ test("AC46 AC59 finalize_poll_state: state token, sparse package checkout, facto
     UPSTREAM_ETAG: "${{ inputs.upstream_etag }}",
   });
   assert.equal(script.run, FINALIZE_RUN);
-  assert.equal(steps.length, 7);
+  assert.equal(steps.length, 8, "the seven steps above and the zero-install fallback after them (SPEC-07 AC13)");
+  assert.equal(steps[7].name, "Record cascade failure (zero-install fallback)");
+  assert.equal(steps[7].if, "failure() && inputs.dry_run != 'true'");
   assert.deepEqual(authored.jobs.finalize_poll_state.permissions, { issues: "write" });
 });
 
@@ -446,7 +448,7 @@ test("AC55 with the variables of the pre-agent step, UPSTREAM_DIR is the absolut
 // ---- the real compiler ----------------------------------------------------------------------------------------------------------------------------------
 
 const requested = process.env.SDLC_REAL_GH_AW === "1";
-test("AC3 AC4 AC58 gh aw compile --strict --json accepts the mechanical workflow and reproduces the committed lock", { skip: requested ? false : "set SDLC_REAL_GH_AW=1 (and XDG_DATA_HOME for an isolated gh-aw v1.0.1) to run the real compiler" }, async () => {
+test("AC3 AC4 AC58 gh aw compile --strict --json accepts the mechanical workflow and reproduces the committed lock", { skip: requested ? false : "set SDLC_REAL_GH_AW=1 (and XDG_DATA_HOME for an isolated gh-aw v1.2.2) to run the real compiler" }, async () => {
   const { ghAwEnvironment } = await import("../../src/reconcile.mjs");
   const os = await import("node:os");
   const env = ghAwEnvironment(process.env);

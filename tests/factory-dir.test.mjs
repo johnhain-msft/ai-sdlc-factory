@@ -104,7 +104,7 @@ test("an explicit dir of . is the same render as no block at all", (t) => {
 
 const SCRIPTS = {
   "drift-docs-site": ["drift/prepare-run", "drift/dedupe-open-prs", "drift/previous-watch-index", "snapshot-watch-sources", "drift/escalate-gate-failure"],
-  "drift-lab-content": ["drift/prepare-run", "drift/dedupe-open-prs", "drift/previous-watch-index", "snapshot-watch-sources", "drift/escalate-gate-failure"],
+  "drift-lab-content": ["drift/prepare-run", "drift/dedupe-open-prs", "drift/previous-watch-index", "snapshot-watch-sources", "drift/scan-code-quality", "drift/escalate-gate-failure"],
   "implement-docs-site": ["drift/prepare-run", "drift/read-report", "drift/dedupe-open-prs", "drift/escalate-gate-failure"],
   "implement-lab-content": ["drift/prepare-run", "drift/read-report", "drift/dedupe-open-prs", "drift/escalate-gate-failure"],
   "cascade-mechanical-docs-to-hub": ["update-poll-state"],

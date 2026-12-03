@@ -83,11 +83,24 @@ function runCompile(args, settings, cwd) {
     case "ok-recorded":
     case "maintenance":
     case "no-locks":
-    case "unsupported-protected-files": {
+    case "unsupported-protected-files":
+    case "leading-slash-protected-files": {
       if (mode === "unsupported-protected-files") {
         const configPath = path.join(workflowsDir, "aw.json");
         if (fs.existsSync(configPath) && fs.readFileSync(configPath, "utf8").includes("protected_files")) {
           process.stderr.write("error: repository config validation failed: additional properties 'protected_files' not allowed\n");
+          return 1;
+        }
+      }
+      if (mode === "leading-slash-protected-files") {
+        // gh-aw 1.2.2 knows the key and refuses an exclude pattern that starts with a slash: its message and its JSON result, as the real compiler prints them
+        const configPath = path.join(workflowsDir, "aw.json");
+        const exclude = fs.existsSync(configPath) ? (JSON.parse(fs.readFileSync(configPath, "utf8")).protected_files?.exclude ?? []) : [];
+        const index = exclude.findIndex((entry) => entry.startsWith("/"));
+        if (index !== -1) {
+          const detail = `.github/workflows/aw.json does not match the expected schema: jsonschema validation failed with 'http://contoso.com/repo-config-schema.json#'\n- at '/protected_files/exclude/${index}': 'allOf' failed\n  - at '/protected_files/exclude/${index}': '${exclude[index]}' does not match pattern '^[^/\\s][^\\s]*$'. See the repo config documentation for the required fields`;
+          process.stderr.write(`.github/workflows/aw.json: warning: failed to load aw.json; compilation will continue with defaults: ${detail}\n\n✗ compilation failed\n`);
+          print(sources.map((name) => ({ workflow: name, valid: false, errors: [{ type: "compilation_error", message: `.github\\workflows\\${name}:1:1: error: failed to load aw.json: ${detail}` }], warnings: [] })));
           return 1;
         }
       }

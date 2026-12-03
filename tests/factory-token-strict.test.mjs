@@ -43,7 +43,7 @@ for (const [input, message] of [
 }
 
 test("reconcile() end to end: render, compile --strict --purge and write the lock files, for a private and a public factory", { skip: SKIP_REAL_GH_AW }, async (t) => {
-  assertGhAwAtLeast("1.0.1");
+  assertGhAwAtLeast();
   for (const block of [FACTORY, { ...FACTORY, private: false }]) {
     const work = createWorkspace(t, { mutate: (manifest) => void (manifest.factory = structuredClone(block)), files: { ".github/aw/actions-lock.json": ACTIONS_LOCK } });
     assert.equal(spawnSync("git", ["init", "-q"], { cwd: work.dir, windowsHide: true }).status, 0);
@@ -61,7 +61,7 @@ test("reconcile() end to end: render, compile --strict --purge and write the loc
 });
 
 test("private: all workflows compile under gh aw compile --strict", { skip: SKIP_REAL_GH_AW }, (t) => {
-  assertGhAwAtLeast("1.0.1");
+  assertGhAwAtLeast();
   const outcome = compileStrict(t, render(t, FACTORY), { actionsLock: ACTIONS_LOCK });
   assert.equal(outcome.results.length, 7, outcome.stderr);
   assert.deepEqual(invalid(outcome), []);
@@ -69,7 +69,7 @@ test("private: all workflows compile under gh aw compile --strict", { skip: SKIP
 });
 
 test("public: all workflows compile under gh aw compile --strict", { skip: SKIP_REAL_GH_AW }, (t) => {
-  assertGhAwAtLeast("1.0.1");
+  assertGhAwAtLeast();
   const outcome = compileStrict(t, render(t, { ...FACTORY, private: false }), { actionsLock: ACTIONS_LOCK });
   assert.equal(outcome.results.length, 7, outcome.stderr);
   assert.deepEqual(invalid(outcome), []);
@@ -77,7 +77,7 @@ test("public: all workflows compile under gh aw compile --strict", { skip: SKIP_
 });
 
 test("negative control: a factory token step without repositories and permission inputs is rejected in strict mode", { skip: SKIP_REAL_GH_AW }, (t) => {
-  assertGhAwAtLeast("1.0.1");
+  assertGhAwAtLeast();
   const files = render(t, FACTORY);
   const stripped = new Map(files);
   let touched = 0;
