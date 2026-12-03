@@ -16,6 +16,7 @@ import Ajv from "ajv";
 import YAML from "yaml";
 import { DEFAULT_MANIFEST_FILE, MANIFEST_ENV, ManifestLocationError, workspaceManifestPath } from "./lib/manifest-location.mjs";
 import { FACTORY_TOKEN_STEP_ID, factoryDirProblem, factoryRelative, factorySlug, factoryWorkspacePath, fillPlaceholders, resolveFactory } from "./lib/factory-block.mjs";
+import { cascadeFallbackStep, driftFallbackStep } from "./lib/failure-fallback.mjs";
 
 // ---------------------------------------------------------------------------------------
 // Constants
@@ -1447,6 +1448,13 @@ function driftPreAgentSteps(ctx, project) {
 }
 
 function driftEscalation(ctx, project, workflowId) {
+  const env = {
+    GH_TOKEN: expr("secrets.GITHUB_TOKEN"),
+    WORKFLOW_ID: workflowId,
+    TARGET_REPO: project.repo,
+    CORRELATION_ID: expr("inputs.correlation_id"),
+    RUN_URL: expr("github.server_url") + "/" + expr("github.repository") + "/actions/runs/" + expr("github.run_id"),
+  };
   return {
     needs: ["agent", "detection", "safe_outputs"],
     if: "failure() && inputs.dry_run != true",
@@ -1459,17 +1467,13 @@ function driftEscalation(ctx, project, workflowId) {
       ...factoryInstallSteps(ctx),
       {
         name: "Escalate gate failure",
-        env: {
-          GH_TOKEN: expr("secrets.GITHUB_TOKEN"),
-          WORKFLOW_ID: workflowId,
-          TARGET_REPO: project.repo,
-          CORRELATION_ID: expr("inputs.correlation_id"),
-          RUN_URL: expr("github.server_url") + "/" + expr("github.repository") + "/actions/runs/" + expr("github.run_id"),
-        },
+        env,
         run:
           `node ${factoryPath(ctx, "src/drift/escalate-gate-failure.mjs")} --workflow-id "$WORKFLOW_ID"` +
           ' --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL"',
       },
+      // when the checkout, the install or the script above failed, the issue is still opened, with gh and jq alone (SPEC-07 AC12)
+      driftFallbackStep(env),
     ],
   };
 }
@@ -2315,6 +2319,15 @@ function cascadeJobs(ctx, edge) {
   // into its own result, AiPullRequestResult, as the last line printed and as the output `result` of the step (SPEC-04 AC70); a step that
   // fails stops before that, because the script's exit code decides the run.
   const resultFile = '"${RUNNER_TEMP:-/tmp}/poll-state-result.json"';
+  // the fallback step of both custom jobs: the environment of the step is the token of the job and what the issue names (the factory's script is not run, so none of its inputs is)
+  const fallbackEnv = {
+    GH_TOKEN: expr("secrets.GITHUB_TOKEN"),
+    WORKFLOW_ID: workflowId,
+    DOWNSTREAM_REPO: edge.downstreamRepo,
+    UPSTREAM_SHA: expr("inputs.upstream_sha"),
+    CORRELATION_ID: expr("inputs.correlation_id"),
+    RUN_URL: expr("github.server_url") + "/" + expr("github.repository") + "/actions/runs/" + expr("github.run_id"),
+  };
   const updateRun = mechanical
     ? pollState
     : [
@@ -2352,6 +2365,8 @@ function cascadeJobs(ctx, edge) {
         env: pollStateEnv(ctx, edge, "finalize"),
         run: updateRun,
       },
+      // the failure is recorded with gh and jq alone when a step above failed, the install of the factory included (SPEC-07 AC13)
+      cascadeFallbackStep(fallbackEnv),
     ],
   };
   const escalate = {
@@ -2369,6 +2384,7 @@ function cascadeJobs(ctx, edge) {
           `node ${factoryPath(ctx, "src/update-poll-state.mjs")} --record-failure ${mechanical ? `--slug ${shArg(edge.upstreamSlug)}` : '--slug "$REPO_SLUG"'}` +
           ` --target-sha "$UPSTREAM_SHA" --workflow-id ${workflowId}`,
       },
+      cascadeFallbackStep(fallbackEnv),
     ],
   };
   return { finalize_poll_state: finalize, escalate_failure: escalate };
@@ -2763,29 +2779,122 @@ const ONBOARD_DESCRIPTIONS = {
   manifest: "Manifest path (defaults to sdlc.yaml)",
 };
 
-function renderOnboard(ctx) {
+/** The flag of the onboarding command that each optional dispatch input fills, in the order in which the command documents them (`--repo` is always given). */
+const ONBOARD_OPTIONAL_FLAGS = [
+  ["downstream", "--downstream"],
+  ["strategy", "--strategy"],
+  ["watch_url", "--watch-url"],
+  ["schedule", "--schedule"],
+  ["mode", "--mode"],
+  ["instructions", "--instructions"],
+  ["manifest", "--manifest"],
+];
+const ONBOARD_INPUTS_STEP = "Record the onboarding inputs";
+const ONBOARD_TOKEN_STEP_ID = "onboard_app_token";
+const ONBOARD_REPOSITORIES_STEP_ID = "onboard_repositories";
+/** The data home of the isolated gh-aw CLI: the command's version gate and its compile run `gh aw` through XDG_DATA_HOME, which the command also reads as SDLC_GH_AW_DATA_HOME. */
+const ONBOARD_GH_AW_HOME = "/tmp/gh-aw-cli";
+
+/** The step that installs the gh-aw CLI at the floor version into its own data home: the runner has none, and the onboarding command refuses to start without `gh aw`. */
+const onboardCliInstallStep = () => ({
+  name: "Install isolated gh-aw CLI",
+  env: { GH_TOKEN: expr("github.token"), XDG_DATA_HOME: ONBOARD_GH_AW_HOME },
+  run: `gh extension install github/gh-aw --pin v${MIN_GH_AW_VERSION}`,
+});
+
+/**
+ * Names the repositories that the token of the onboarding command is minted for. Strict mode refuses a token step without an explicit `repositories` input, and three
+ * repositories are known only to the dispatch: the central one (the command creates the sync-state variable of the edge there), the repository to onboard and its downstream
+ * (it reads them). The names follow the rule that the command applies to `--repo` and `--downstream` (an <owner>/<repo> slug; a local directory needs no token), and only those
+ * of the central owner are kept, because a token has one owner. The inputs reach the program through the environment, and the list reaches the token step as a step output.
+ */
+const onboardRepositoriesStep = () => ({
+  name: "Name the repositories of the onboarding token",
+  id: ONBOARD_REPOSITORIES_STEP_ID,
+  env: {
+    INPUT_REPO: expr("inputs.repo"),
+    INPUT_DOWNSTREAM: expr("inputs.downstream"),
+    CENTRAL_REPOSITORY: CENTRAL_REPOSITORY,
+    REPOSITORY_OWNER: expr("github.repository_owner"),
+  },
+  run:
+    "node --input-type=module -e '" +
+    String.raw`import { appendFileSync } from "node:fs"; const e = process.env; const owner = String(e.REPOSITORY_OWNER).toLowerCase(); const names = [e.CENTRAL_REPOSITORY]; ` +
+    String.raw`for (const value of [e.INPUT_REPO, e.INPUT_DOWNSTREAM]) { const match = /^([A-Za-z0-9][A-Za-z0-9-]*)\/((?!\.{1,2}$)[A-Za-z0-9._-]+)$/.exec(String(value ?? "")); ` +
+    String.raw`if (match !== null && match[1].toLowerCase() === owner) names.push(match[2]); } ` +
+    String.raw`appendFileSync(e.GITHUB_OUTPUT, "names=" + [...new Set(names)].join(",") + "\n");` +
+    "'",
+});
+
+/**
+ * The installation token of the onboarding command: it reads the repository to onboard and its downstream, and creates the sync-state variable of the edge on the central
+ * repository. Its step output reaches the step that runs the command and nothing else: the agent container never sees it.
+ */
+const onboardTokenStep = (ctx) => ({
+  name: "Mint the onboarding GitHub App token",
+  id: ONBOARD_TOKEN_STEP_ID,
+  uses: "actions/create-github-app-token@v2",
+  with: {
+    "app-id": expr(`vars.${ctx.request.appClientIdVar}`),
+    "private-key": expr(`secrets.${ctx.request.appPrivateKeySecret}`),
+    owner: expr("github.repository_owner"),
+    repositories: expr(`steps.${ONBOARD_REPOSITORIES_STEP_ID}.outputs.names`),
+    "permission-contents": "read",
+    "permission-actions-variables": "write",
+  },
+});
+
+/**
+ * The step that records the dispatch inputs for the agent and runs the onboarding command, on the runner and before the agent container starts (SPEC-07 AC11). The command needs
+ * what the agent never has: the App's client id and private key, a token, and the isolated gh-aw CLI. They are in the environment of this step alone: the private key is
+ * never in the script, never echoed, and never written to $GITHUB_ENV, and the dispatch inputs reach the script through the environment, never through its text. Each optional flag
+ * is given as `--flag=<value>`, so that a value that starts with a dash (an instruction list, say) is a value and not an option.
+ */
+function onboardRunStep(ctx) {
   const inputsProgram =
     'import { writeFileSync } from "node:fs"; const e = process.env; ' +
     `writeFileSync("${AGENT_DIR}/onboard-inputs.json", JSON.stringify({ ` +
     ONBOARD_INPUTS.map((name) => `${name}: e.INPUT_${name.toUpperCase()}`).join(", ") +
     ' }, null, 2) + "\\n");';
+  const optional = ONBOARD_OPTIONAL_FLAGS.map(([name, flag]) => `if [ -n "$INPUT_${name.toUpperCase()}" ]; then args+=("${flag}=$INPUT_${name.toUpperCase()}"); fi`);
+  return {
+    name: ONBOARD_INPUTS_STEP,
+    env: {
+      ...Object.fromEntries(ONBOARD_INPUTS.map((name) => [`INPUT_${name.toUpperCase()}`, expr(`inputs.${name}`)])),
+      APP_CLIENT_ID: expr(`vars.${ctx.request.appClientIdVar}`),
+      APP_PRIVATE_KEY: expr(`secrets.${ctx.request.appPrivateKeySecret}`),
+      GH_TOKEN: expr(`steps.${ONBOARD_TOKEN_STEP_ID}.outputs.token`),
+      SDLC_GH_AW_DATA_HOME: ONBOARD_GH_AW_HOME,
+      XDG_DATA_HOME: ONBOARD_GH_AW_HOME,
+    },
+    run: [
+      "set -euo pipefail",
+      `mkdir -p ${AGENT_DIR}`,
+      `node --input-type=module -e '${inputsProgram}'`,
+      'args=(--repo "$INPUT_REPO")',
+      ...optional,
+      `node ${factoryRelative(ctx.factory, "bin/sdlc-onboard.mjs")} "\${args[@]}"`,
+    ].join("\n"),
+  };
+}
+
+function renderOnboard(ctx) {
+  // the fleet's own blocks: the onboarding workflow belongs to no project or edge (SPEC-07 AC9)
+  const finops = finopsOf(ctx);
   const frontmatter = {
     on: { workflow_dispatch: { inputs: inputsOf(ONBOARD_INPUTS, ONBOARD_DESCRIPTIONS) }, ...(ctx.bot ? { bots: [ctx.bot] } : {}) },
     concurrency: { group: ONBOARD_ID, "cancel-in-progress": false },
     permissions: permissionsSection(ctx),
+    ...finops.frontmatter,
     engine: engineSection(ctx, { sdk: false }),
-    network: { allowed: [] },
+    // The agent reaches no host: the onboarding command, which is what needs the GitHub API, runs in the steps before it, on the runner. Only the host of a static OTLP
+    // endpoint is listed, for the spans of the run itself. (SPEC-07 AC11 opened api.github.com to the agent as well; nothing in the agent's work needs it.)
+    network: { allowed: finops.host === null ? [] : [finops.host] },
     checkout: [{ repository: expr("github.repository"), current: true, "github-app": appBlock(ctx) }],
-    "pre-agent-steps": [
-      {
-        name: "Record the onboarding inputs",
-        env: Object.fromEntries(ONBOARD_INPUTS.map((name) => [`INPUT_${name.toUpperCase()}`, expr(`inputs.${name}`)])),
-        run: `mkdir -p ${AGENT_DIR}\nnode --input-type=module -e '${inputsProgram}'`,
-      },
-    ],
+    "pre-agent-steps": [...factoryAgentInstall(ctx), onboardCliInstallStep(), onboardRepositoriesStep(), onboardTokenStep(ctx), onboardRunStep(ctx)],
     "safe-outputs": {
       "github-app": appBlock(ctx),
-      "threat-detection": { "continue-on-error": false },
+      "threat-detection": threatDetection(finops),
       "create-pull-request": {
         "title-prefix": "chore(onboard): ",
         labels: ["automated", "sdlc-onboard", "needs-review"],
@@ -2810,11 +2919,13 @@ function renderOnboard(ctx) {
     "",
     `Add one repository to the fleet manifest. The dispatch inputs are recorded in \`${AGENT_DIR}/onboard-inputs.json\`.`,
     "",
-    `1. Run \`node ${factoryRelative(ctx.factory, "bin/sdlc-onboard.mjs")} --repo <repo>\` with the \`repo\` input, adding \`--downstream\`, \`--strategy\`, \`--watch-url\`, \`--schedule\`, \`--mode\`, \`--instructions\` and \`--manifest\` for every input that is not empty. The command also accepts the repository as a positional \`<owner/repo>\`.`,
-    "2. The command inspects the repository and writes its project and edge entries to the manifest and its instructions to `instructions/<projectKey>.md`. Check that what it wrote matches the inspected repository.",
-    "3. Commit the manifest and instruction files to the working branch and call `create_pull_request`.",
+    `A step before you has already run the onboarding command on the runner, with the App credentials and the gh-aw CLI that this sandbox does not have: \`node ${factoryRelative(ctx.factory, "bin/sdlc-onboard.mjs")} --repo <repo>\` with the \`repo\` input, and \`--downstream\`, \`--strategy\`, \`--watch-url\`, \`--schedule\`, \`--mode\`, \`--instructions\` and \`--manifest\` for every input that was not empty. The command also accepts the repository as a positional \`<owner/repo>\`. Do not run it again.`,
     "",
-    "Do not edit generated workflow files. Never merge. The pull request is created only through the safe output.",
+    "1. The command inspected the repository and wrote its project and edge entries to the manifest and its instructions to `instructions/<projectKey>.md`. Look at what it changed with `git status` and `git diff`, and check that it matches the repository in the inputs file.",
+    "2. If the manifest and the instructions are as they were, there is nothing to propose: call `noop` and stop.",
+    "3. Commit the manifest and instruction files, and only those, to the working branch and call `create_pull_request`.",
+    "",
+    "Do not edit generated workflow files: the command may have regenerated some of them, and they stay out of the pull request. Never merge. The pull request is created only through the safe output.",
   ];
   return { id: ONBOARD_ID, kind: "onboard", text: serializeWorkflow(frontmatter, lines.join("\n")) };
 }
@@ -3574,9 +3685,12 @@ function interpretCompile(outcome) {
   return results;
 }
 
-/** gh-aw releases before the repository-level protected_files option (v1.0.1 among them) reject it in aw.json. */
+/**
+ * gh-aw releases before the repository-level protected_files option (v1.0.1 among them) reject the key in aw.json, and the releases that accept it (v1.2.2) refuse a pattern that
+ * starts with a slash (`'/README.md' does not match pattern`), which the exact-path form of protectedFilesExclude does: either way the repository config is read again without the key.
+ */
 function rejectsProtectedFiles(outcome) {
-  return /additional propert(?:y|ies) 'protected_files' not allowed/.test(`${outcome.stderr}\n${outcome.stdout}`);
+  return /additional propert(?:y|ies) 'protected_files' not allowed|at '\/protected_files(?:\/[^']*)?'/.test(`${outcome.stderr}\n${outcome.stdout}`);
 }
 
 /** What the operator is told when the compiler refuses the key and the strict-only repository config is used instead. */

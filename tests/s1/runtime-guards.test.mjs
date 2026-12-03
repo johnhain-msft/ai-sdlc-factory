@@ -336,22 +336,79 @@ test("AC44 runtime: the AI read-only guard rejects a dirty preflight and a clean
   assert.equal(box.run(guard, { BASE_SHA: base }).status, 1, "even an otherwise clean checkout must not advance before the agent");
 });
 
-test("AC56 runtime: onboarding inputs round-trip as JSON without evaluating hostile shell or Actions text", (t) => {
+const ONBOARD_VALUES = {
+  repo: "example-owner/repository",
+  downstream: "example-owner/hub",
+  strategy: "custom",
+  watch_url: "https://example.org/a?x=1&y=two",
+  schedule: "0 6 * * 1",
+  mode: "ai-adaptation",
+  instructions: "---\n- run: x\n`backticks` \"quotes\" $(touch PWNED) ${{ secrets.X }}\nUnicode café",
+  manifest: "configuration/fleet.yaml",
+};
+const inputEnv = (values) => Object.fromEntries(Object.entries(values).map(([key, value]) => [`INPUT_${key.toUpperCase()}`, value]));
+
+/** The step of the onboarding workflow that records the inputs and runs the command, with a stand-in for the command that writes the arguments that it was given. */
+function onboardStep(t) {
   const box = sandbox(t);
   const result = renderFleet(referenceRequest(), { cwd: PRESET_ROOT });
   const { frontmatter } = parseWorkflow(result.files.get(".github/workflows/sdlc-onboard.md"));
-  const values = {
-    repo: "example-owner/repository",
-    downstream: "example-owner/hub",
-    strategy: "custom",
-    watch_url: "https://example.org/a?x=1&y=two",
-    schedule: "0 6 * * 1",
-    mode: "ai-adaptation",
-    instructions: "---\n- run: x\n`backticks` \"quotes\" $(touch PWNED) ${{ secrets.X }}\nUnicode café",
-    manifest: "configuration/fleet.yaml",
-  };
-  const env = Object.fromEntries(Object.entries(values).map(([key, value]) => [`INPUT_${key.toUpperCase()}`, value]));
-  success(box.run(frontmatter["pre-agent-steps"][0].run, env), "record inputs");
-  assert.deepEqual(JSON.parse(box.readArtifact("agent/onboard-inputs.json")), values);
+  const step = frontmatter["pre-agent-steps"].find((item) => item.name === "Record the onboarding inputs");
+  const command = /\nnode (\S+) "\$\{args\[@\]\}"$/.exec(step.run)[1];
+  fs.mkdirSync(path.dirname(box.path(command)), { recursive: true });
+  fs.writeFileSync(box.path(command), 'import fs from "node:fs"; fs.writeFileSync(process.env.ARGV_OUT, JSON.stringify(process.argv.slice(2)));\n');
+  const argvOut = path.join(box.root, "argv.json");
+  const run = (values, extra = {}) => box.run(step.run, { ...inputEnv(values), ARGV_OUT: argvOut, ...extra });
+  return { box, step, run, argv: () => JSON.parse(fs.readFileSync(argvOut, "utf8")) };
+}
+
+test("AC56 runtime: onboarding inputs round-trip as JSON without evaluating hostile shell or Actions text, and reach the command as arguments", (t) => {
+  const { box, run, argv } = onboardStep(t);
+  success(run(ONBOARD_VALUES), "record inputs and run the command");
+  assert.deepEqual(JSON.parse(box.readArtifact("agent/onboard-inputs.json")), ONBOARD_VALUES);
   assert.equal(fs.existsSync(box.path("PWNED")), false);
+  assert.deepEqual(argv(), [
+    "--repo",
+    ONBOARD_VALUES.repo,
+    `--downstream=${ONBOARD_VALUES.downstream}`,
+    `--strategy=${ONBOARD_VALUES.strategy}`,
+    `--watch-url=${ONBOARD_VALUES.watch_url}`,
+    `--schedule=${ONBOARD_VALUES.schedule}`,
+    `--mode=${ONBOARD_VALUES.mode}`,
+    `--instructions=${ONBOARD_VALUES.instructions}`,
+    `--manifest=${ONBOARD_VALUES.manifest}`,
+  ]);
+});
+
+test("AC56 runtime: an input that is empty is not passed, and the repository alone is a complete invocation", (t) => {
+  const { box, run, argv } = onboardStep(t);
+  const empty = Object.fromEntries(Object.keys(ONBOARD_VALUES).map((key) => [key, ""]));
+  success(run({ ...empty, repo: "example-owner/repository" }), "only the repository");
+  assert.deepEqual(argv(), ["--repo", "example-owner/repository"]);
+  assert.deepEqual(JSON.parse(box.readArtifact("agent/onboard-inputs.json")), { ...empty, repo: "example-owner/repository" });
+  success(run({ ...empty, repo: "example-owner/repository", mode: "mechanical", downstream: "example-owner/hub" }), "two options");
+  assert.deepEqual(argv(), ["--repo", "example-owner/repository", "--downstream=example-owner/hub", "--mode=mechanical"]);
+});
+
+test("AC56 runtime: a value that starts with a dash is a value of its flag and never another flag", (t) => {
+  const { run, argv } = onboardStep(t);
+  const empty = Object.fromEntries(Object.keys(ONBOARD_VALUES).map((key) => [key, ""]));
+  success(run({ ...empty, repo: "example-owner/repository", instructions: "- keep the docs current", watch_url: "--mode=ai-adaptation" }), "dash values");
+  assert.deepEqual(argv(), ["--repo", "example-owner/repository", "--watch-url=--mode=ai-adaptation", "--instructions=- keep the docs current"]);
+});
+
+test("AC56 runtime: a command that fails fails the step, so that the agent never starts on a half-done onboarding", (t) => {
+  const { box, step, run } = onboardStep(t);
+  const command = /\nnode (\S+) "\$\{args\[@\]\}"$/.exec(step.run)[1];
+  fs.writeFileSync(box.path(command), "process.exit(3);\n");
+  const result = run(ONBOARD_VALUES);
+  assert.equal(result.status, 3);
+  assert.deepEqual(JSON.parse(box.readArtifact("agent/onboard-inputs.json")), ONBOARD_VALUES, "the inputs were recorded first");
+});
+
+test("AC56 runtime: the step names no credential in its script and writes nothing to the environment file", (t) => {
+  const { box, step, run } = onboardStep(t);
+  assert.equal(/APP_PRIVATE_KEY|GH_TOKEN|APP_CLIENT_ID|GITHUB_ENV/.test(step.run), false, "the credentials are in the step's env and not in its text");
+  success(run(ONBOARD_VALUES), "run");
+  assert.equal(fs.readFileSync(box.envFile, "utf8"), "");
 });
