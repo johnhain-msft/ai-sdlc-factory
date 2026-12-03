@@ -7,6 +7,11 @@
 // the toolkit's own commands, names the upstream that it imports in governance/upstream-sync.yaml and keeps that upstream's commit in the
 // provenance file that the file names; the toolkit itself (a pyproject.toml that declares the package aiam) is verified with its tests. What the
 // inspection finds is `aiam` on the result, and `aiam sdlc-preset` of the toolkit prints the document that the synthesis builds from it.
+//
+// Any other module (ai-cloud-publish-module, ai-sdlc-intake-module, scns, ...) is onboarded through the Module Preset Protocol (module-presets.mjs): a data-only marker file at
+// the root (.sdlc-module.yaml or .sdlc-module.json) that this inspection reads, validates and puts on the result as `modulePreset`. What the marker defines wins, field by
+// field, over what the aiam detection and the standard inspection find; what it leaves out falls back to them, and a repository without a usable marker is inspected as it
+// always was.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +20,7 @@ import YAML from "yaml";
 import { individualOwners, parseCodeowners } from "./codeowners.mjs";
 import { SdlcError } from "./errors.mjs";
 import { parseRemoteUrl } from "./central-repo.mjs";
+import { MODULE_MARKER_FILES, projectPresetOf, readModulePreset } from "./module-presets.mjs";
 import { isRepoSlug, splitSlug } from "./validators.mjs";
 
 /**
@@ -299,6 +305,61 @@ async function listAiamProvenance({ reader, files, warnings, provenanceFiles, pr
   }
 }
 
+/** The value of `document` at a JSON Pointer (RFC 6901): undefined when the pointer leads nowhere. */
+function valueAtPointer(document, pointer) {
+  if (pointer === "") return document;
+  let node = document;
+  for (const token of pointer.split("/").slice(1).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))) {
+    if (node === null || typeof node !== "object" || !Object.hasOwn(node, token)) return undefined;
+    node = node[token];
+  }
+  return node;
+}
+
+/**
+ * Lists the provenance files that the dependencyEdges of a module marker name, unless the name scan listed them already, with the commit that each records: at the JSON
+ * Pointer that the preset gives, else at the first `commit` key that holds a 40-hex value. A file that the repository does not contain is a warning, and it is not listed.
+ */
+async function listModuleProvenance({ reader, files, warnings, provenanceFiles, modulePreset }) {
+  const marker = MODULE_MARKER_FILES.find((file) => files.includes(file));
+  const named = new Map();
+  for (const edge of modulePreset.dependencyEdges) {
+    if (typeof edge.provenanceFile !== "string") continue;
+    if (!named.has(edge.provenanceFile) || (named.get(edge.provenanceFile) === undefined && edge.provenanceJsonPointer !== undefined)) named.set(edge.provenanceFile, edge.provenanceJsonPointer);
+  }
+  for (const [file, givenPointer] of named) {
+    if (!files.includes(file)) {
+      warnings.push(`${marker} names the provenance file ${file}, which the repository does not contain`);
+      continue;
+    }
+    const listed = provenanceFiles.some((entry) => entry.path === file);
+    const text = await reader.read(file);
+    let found = null;
+    if (text === null) {
+      if (!listed) warnings.push(`${file} could not be read`);
+    } else {
+      try {
+        const document = JSON.parse(text);
+        if (givenPointer === undefined) {
+          found = findCommitPointer(document);
+        } else {
+          const value = valueAtPointer(document, givenPointer);
+          found = typeof value === "string" && SHA.test(value) ? { commit: value, pointer: givenPointer } : { commit: null, pointer: givenPointer };
+        }
+      } catch {
+        if (!listed) warnings.push(`${file} is not valid JSON`);
+      }
+    }
+    const entry = { path: file, commit: found?.commit ?? null, pointer: found?.pointer ?? null };
+    if (!listed) {
+      provenanceFiles.push(entry);
+      provenanceFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    } else if (givenPointer !== undefined && found !== null) {
+      Object.assign(provenanceFiles.find((candidate) => candidate.path === file), entry);
+    }
+  }
+}
+
 /**
  * What an aiam library's governance/upstream-sync.yaml says about the cascade into it: the upstream, the provenance file, the import command and what the cascade may change.
  * `installDirectories` is [] when a setup step installs the toolkit and the library holds no Python project at its root, and absent otherwise (the edge keeps its default, the root).
@@ -337,6 +398,10 @@ async function readAiamCascade({ reader, files, warnings, provenanceFiles, codeo
 export async function inspectRepository(reader, identity, { provenanceNames = DEFAULT_PROVENANCE_NAMES } = {}) {
   const files = reader.list();
   const warnings = [];
+  // The module marker (Module Preset Protocol): read through the reader like any other file, and never an exception: an unusable marker is a warning, and the repository is
+  // then inspected as if it had none.
+  const modulePreset = await readModulePreset(reader, files, warnings);
+  const projectPreset = projectPresetOf(modulePreset);
   const packageManifests = files
     .filter((file) => MANIFEST_NAMES.includes(basename(file)) || MANIFEST_EXTENSIONS.some((extension) => file.endsWith(extension)))
     .sort();
@@ -354,7 +419,7 @@ export async function inspectRepository(reader, identity, { provenanceNames = DE
       warnings.push("package.json is not valid JSON; no script was read from it");
     }
   }
-  const buildCommands = scriptNames.includes("build") ? ["npm run build"] : [];
+  let buildCommands = scriptNames.includes("build") ? ["npm run build"] : [];
   let verifyCommands = scriptNames.includes("test") ? ["npm test"] : [];
 
   // An aiam library (its policy is the marker) is verified with the toolkit's commands, and its policy says where its CODEOWNERS file is and how the toolkit is
@@ -378,6 +443,16 @@ export async function inspectRepository(reader, identity, { provenanceNames = DE
       verifyCommands = [...AIAM_TOOLKIT_VERIFY];
       aiam = { kind: "engine" };
     }
+  }
+  // The module marker wins, field by field, over everything that was detected above: its verify and build commands (the project preset's first, then the marker's own) replace
+  // the detected ones when they are not empty, and its codeownersPath replaces the CODEOWNERS file that the aiam policy or the default names. A field that the marker leaves
+  // out, or leaves empty, keeps what the aiam detection and then the standard inspection found.
+  if (modulePreset !== null) {
+    const markerVerify = projectPreset?.verifyCommands ?? modulePreset.verifyCommands;
+    if (markerVerify.length > 0) verifyCommands = [...markerVerify];
+    const markerBuild = projectPreset?.buildCommands ?? modulePreset.buildCommands ?? [];
+    if (markerBuild.length > 0) buildCommands = [...markerBuild];
+    if (typeof modulePreset.codeownersPath === "string") codeownersPath = modulePreset.codeownersPath;
   }
   if (verifyCommands.length === 0) {
     warnings.push(
@@ -412,6 +487,8 @@ export async function inspectRepository(reader, identity, { provenanceNames = DE
     provenanceFiles.push({ path: file, commit, pointer });
   }
 
+  if (modulePreset !== null) await listModuleProvenance({ reader, files, warnings, provenanceFiles, modulePreset });
+
   if (aiam?.kind === "instance" && files.includes(AIAM_UPSTREAM_SYNC)) {
     aiam = await readAiamCascade({ reader, files, warnings, provenanceFiles, codeownersPath, setupSteps: engineSteps });
   }
@@ -436,6 +513,7 @@ export async function inspectRepository(reader, identity, { provenanceNames = DE
     codeowners,
     warnings,
     ...(aiam === null ? {} : { aiam }),
+    ...(modulePreset === null ? {} : { modulePreset }),
   };
 }
 

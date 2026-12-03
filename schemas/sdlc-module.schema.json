@@ -1,0 +1,147 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SDLC module marker",
+  "description": "The data-only marker file that a module repository ships at its root (.sdlc-module.yaml or .sdlc-module.json) so that sdlc-onboard can read how the module is onboarded, with no engine code change and without running anything of the module (AC45). Onboarding only reads this file: a module CLI that writes or checks it stays a human-run tool.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["moduleType", "projects", "dependencyEdges", "verifyCommands"],
+  "properties": {
+    "schemaVersion": {
+      "description": "The version of this protocol. Optional: absent means sdlc-module/v1.",
+      "type": "string",
+      "const": "sdlc-module/v1"
+    },
+    "moduleType": {
+      "description": "What kind of module this is, a kebab-case name of the module's own choosing (for example cloud-publish, intake or scns).",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "projects": {
+      "description": "Presets of the project entry that onboarding writes for this repository. The first entry is the one that onboarding applies.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/moduleProjectPreset" }
+    },
+    "dependencyEdges": {
+      "description": "Presets of the dependency edges into this repository (this repository is the downstream), each naming its upstream.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/moduleEdgePreset" }
+    },
+    "verifyCommands": {
+      "description": "The commands that verify this repository. Onboarding uses them in place of the commands that it would otherwise detect, when the list is not empty.",
+      "$ref": "#/definitions/commandList"
+    },
+    "buildCommands": {
+      "description": "Optional commands that build this repository.",
+      "$ref": "#/definitions/commandList"
+    },
+    "codeownersPath": {
+      "description": "Optional path of the CODEOWNERS file of this repository, in place of the one that onboarding would otherwise look for.",
+      "$ref": "#/definitions/moduleRelativePath"
+    },
+    "memoryPackPath": {
+      "description": "Optional path of the human-approved SCNS memory pack of this repository; the default of its project and edge presets.",
+      "$ref": "#/definitions/moduleRelativePath"
+    },
+    "publishHooks": {
+      "description": "Optional data that the module publishes for later phases (the receipts of its releases and deployments). Onboarding carries it and runs nothing.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "event"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "event": { "type": "string", "minLength": 1 },
+          "artifactPath": { "$ref": "#/definitions/moduleRelativePath" },
+          "description": { "type": "string" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "commandList": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "moduleRelativePath": {
+      "description": "A path inside the repository: not empty, no leading '/', no drive-letter prefix, no '..' segment, no backslash and no control character (U+0000 to U+001F and U+007F to U+009F).",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "moduleProjectPreset": {
+      "description": "Optional values of the project entry that onboarding writes. A value that the operator passes as a flag wins over the preset.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "projectKey": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "upkeepStrategy": {
+          "enum": ["content-and-docs-sync", "dependency-and-pattern-modernization", "code-quality-and-improvement-scan", "custom"]
+        },
+        "schedule": { "type": "string" },
+        "buildCommands": { "$ref": "#/definitions/commandList" },
+        "verifyCommands": { "$ref": "#/definitions/commandList" },
+        "watchUrls": { "type": "array", "items": { "type": "string", "pattern": "^https?://\\S+$" } },
+        "packageManifests": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "instructions": { "type": "string" },
+        "draft": { "type": "boolean" },
+        "changePolicy": { "enum": ["corrections-only", "corrections-and-additions", "judgement-and-flag"] },
+        "model": { "type": "string", "minLength": 1 },
+        "agentSandbox": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "installDependencies": { "type": "boolean" },
+            "bashCommands": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "memoryPackPath": { "$ref": "#/definitions/moduleRelativePath" }
+      }
+    },
+    "moduleEdgePreset": {
+      "description": "Optional values of the dependency edge from the named upstream into this repository. Onboarding picks the entry whose upstreamRepo is the upstream that it was given.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "upstreamRepo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "mode": { "enum": ["mechanical", "ai-adaptation"] },
+        "provenanceFile": { "$ref": "#/definitions/moduleRelativePath" },
+        "provenanceJsonPointer": { "type": "string", "pattern": "^(/.*)?$" },
+        "importCommands": { "$ref": "#/definitions/commandList" },
+        "preflightCommands": { "$ref": "#/definitions/commandList" },
+        "acceptCommands": { "$ref": "#/definitions/commandList" },
+        "buildCommands": { "$ref": "#/definitions/commandList" },
+        "verifyCommands": { "$ref": "#/definitions/commandList" },
+        "allowedFiles": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "installDirectories": { "type": "array", "items": { "$ref": "#/definitions/moduleRelativePath" } },
+        "pythonVersion": { "type": "string", "minLength": 1 },
+        "nodeVersion": { "type": "string", "minLength": 1 },
+        "setupSteps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "run"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "run": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "adaptationInstructions": { "type": "string" },
+        "model": { "type": "string", "minLength": 1 },
+        "agentSandbox": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bashCommands": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "memoryPackPath": { "$ref": "#/definitions/moduleRelativePath" }
+      }
+    }
+  }
+}
