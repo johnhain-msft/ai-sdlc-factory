@@ -75,7 +75,7 @@ test("the README says why upgrading the CLI is not enough: gh aw upgrade, and co
 test("the README says which commands refuse an older gh-aw, and that is true of the code", () => {
   assert.match(section("Prerequisites"), /`sdlc-bootstrap` and `sdlc-onboard` refuse to run with an older gh-aw/);
   for (const file of ["bootstrap-run.mjs", "onboard-run.mjs"]) assert.match(read("bin", "lib", file), /assertGhAwVersion\(/, file);
-  assert.match(read("bin", "lib", "reconcile-client.mjs"), /minGhAwVersion: "1\.0\.1"/);
+  assert.match(read("bin", "lib", "reconcile-client.mjs"), /minGhAwVersion: "1\.2\.2"/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -188,7 +188,7 @@ test("the README says what the bootstrap does, step by step, in the order in whi
   const body = section("sdlc-bootstrap");
   const steps = [...body.matchAll(/^(\d+)\. (.+)$/gm)].map((match) => match[2]);
   const expected = [
-    /^checks that gh-aw is 1\.0\.1 or newer;$/,
+    /^checks that gh-aw is 1\.2\.2 or newer;$/,
     /^reads the manifest and resolves the orchestrator repository from `origin`;$/,
     /^registers a GitHub App through GitHub's manifest flow in your browser, or uses the one that `APP_CLIENT_ID` and `APP_PRIVATE_KEY` name, and checks that its permissions stay within a fixed ceiling;$/,
     /^checks, for up to ten minutes, that the App is installed with the required permissions on every repository that it needs, and after a new registration sends you to the installation page of each account;$/,
@@ -200,7 +200,7 @@ test("the README says what the bootstrap does, step by step, in the order in whi
   assert.equal(steps.length, expected.length, steps.join("\n"));
   expected.forEach((pattern, index) => assert.match(steps[index], pattern, `step ${index + 1}`));
   // The numbers in the steps are the numbers in the code.
-  assert.equal(MIN_GH_AW_VERSION, "1.0.1");
+  assert.equal(MIN_GH_AW_VERSION, "1.2.2");
   assert.equal(POLL_TIMEOUT_MS, 10 * 60 * 1000, "the installation check waits for ten minutes");
   assert.equal(FLOW_TIMEOUT_MS, 10 * 60 * 1000, "the registration waits for ten minutes");
   assert.match(read("bin", "lib", "bootstrap-run.mjs"), /--deconflict-upstream-schedules|deconflictUpstreamSchedules/);

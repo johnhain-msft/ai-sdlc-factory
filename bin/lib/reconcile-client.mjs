@@ -11,7 +11,7 @@ const RESULT_KEYS = ["status", "generatedWorkflows", "repoConfigPath", "validati
 
 /** Fixed in code (AC35): no flag, environment variable or sdlc.yaml value changes them. */
 export const SECURITY_BASELINE_CONSTANTS = Object.freeze({
-  minGhAwVersion: "1.0.1",
+  minGhAwVersion: "1.2.2",
   requireStrictMode: true,
   requireThreatDetection: true,
   forbidAutoMerge: true,

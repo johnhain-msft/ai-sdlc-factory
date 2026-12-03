@@ -42,7 +42,7 @@ test("AC33: the request has exactly the nine keys of C1 in order, the five basel
   assert.equal(request.appClientIdVar, "APP_CLIENT_ID");
   assert.equal(request.appPrivateKeySecret, "APP_PRIVATE_KEY");
   assert.equal(request.pollStateVarPrefix, "SDLC_SYNC_STATE_");
-  assert.equal(request.securityBaseline.minGhAwVersion, "1.0.1");
+  assert.equal(request.securityBaseline.minGhAwVersion, "1.2.2");
   assert.strictEqual(request.securityBaseline.requireStrictMode, true);
   assert.strictEqual(request.securityBaseline.requireThreatDetection, true);
   assert.strictEqual(request.securityBaseline.forbidAutoMerge, true);
@@ -99,7 +99,7 @@ const MODES = [
 for (const { mode, bootstrap, env, manifest } of MODES) {
   for (const source of ["conversion", "GET /app"]) {
     test(`AC34: bootstrap, engineAuthMode ${mode}, slug from ${source}: every value of the request`, async () => {
-      const scenario = await createScenario({ fake: { app: { slug: source === "GET /app" ? "slug-from-get-app" : "slug-from-conversion" } }, gh: { version: "1.0.4" } });
+      const scenario = await createScenario({ fake: { app: { slug: source === "GET /app" ? "slug-from-get-app" : "slug-from-conversion" } }, gh: { version: "1.2.4" } });
       try {
         scenario.workspace.editManifest(manifest);
         const extra =
@@ -116,7 +116,7 @@ for (const { mode, bootstrap, env, manifest } of MODES) {
         assert.equal(request.appPrivateKeySecret, "APP_PRIVATE_KEY");
         assert.equal(request.pollStateVarPrefix, POLL_STATE_VAR_PREFIX);
         assert.equal(request.engineAuthMode, mode);
-        assert.equal(request.ghAwVersionPin, "1.0.4", "the version accepted by the gate");
+        assert.equal(request.ghAwVersionPin, "1.2.4", "the version accepted by the gate");
         assert.strictEqual(request.dryRun, false);
         assert.equal(typeof request.dryRun, "boolean");
       } finally {
@@ -128,7 +128,7 @@ for (const { mode, bootstrap, env, manifest } of MODES) {
 
 for (const { mode, env, manifest } of MODES) {
   test(`AC34: onboard, engineAuthMode ${mode}, slug from GET /app: every value of the request`, async () => {
-    const scenario = await createScenario({ fake: { app: { slug: "slug-from-get-app" }, repos: REPOS }, gh: { version: "1.0.3" } });
+    const scenario = await createScenario({ fake: { app: { slug: "slug-from-get-app" }, repos: REPOS }, gh: { version: "1.2.3" } });
     try {
       scenario.workspace.editManifest(manifest);
       const run = await scenario.onboard(["--repo", "example-owner/node-app"], { env: scenario.env({ ...scenario.appCredentials(), ...env }) });
@@ -137,7 +137,7 @@ for (const { mode, env, manifest } of MODES) {
       assert.equal(real(request.manifestPath), real(scenario.workspace.path("sdlc.yaml")));
       assert.equal(request.appSlug, "slug-from-get-app");
       assert.equal(request.engineAuthMode, mode);
-      assert.equal(request.ghAwVersionPin, "1.0.3");
+      assert.equal(request.ghAwVersionPin, "1.2.3");
       assert.strictEqual(request.dryRun, false);
       assert.deepEqual(Object.keys(request), REQUEST_KEYS);
     } finally {
@@ -159,7 +159,7 @@ test("AC34: a --manifest path is resolved, and it is the path that the request c
 });
 
 test("AC34: the pin is the version that the gate accepted, whichever version that is", async () => {
-  for (const version of ["1.0.1", "1.2.10", "2.0.0"]) {
+  for (const version of ["1.2.2", "1.2.10", "2.0.0"]) {
     const scenario = await createScenario({ gh: { version } });
     try {
       const run = await scenario.bootstrap(["--non-interactive"], { env: scenario.env(scenario.appCredentials()) });
@@ -200,7 +200,7 @@ for (const flags of FLAG_COMBINATIONS) {
       assert.equal(run.code, 0, run.stderr);
       const { securityBaseline } = requestOf(scenario);
       assert.deepEqual(Object.keys(securityBaseline), BASELINE_KEYS);
-      assert.equal(securityBaseline.minGhAwVersion, "1.0.1");
+      assert.equal(securityBaseline.minGhAwVersion, "1.2.2");
       assert.strictEqual(securityBaseline.requireStrictMode, true);
       assert.strictEqual(securityBaseline.requireThreatDetection, true);
       assert.strictEqual(securityBaseline.forbidAutoMerge, true);
@@ -213,14 +213,14 @@ for (const flags of FLAG_COMBINATIONS) {
 }
 
 test("AC35: the constants of the code are frozen and are the four literal values", () => {
-  assert.deepEqual({ ...SECURITY_BASELINE_CONSTANTS }, { minGhAwVersion: "1.0.1", requireStrictMode: true, requireThreatDetection: true, forbidAutoMerge: true });
+  assert.deepEqual({ ...SECURITY_BASELINE_CONSTANTS }, { minGhAwVersion: "1.2.2", requireStrictMode: true, requireThreatDetection: true, forbidAutoMerge: true });
   assert.equal(Object.isFrozen(SECURITY_BASELINE_CONSTANTS), true);
 });
 
 test("AC35: the granted permissions are a copy: changing a request does not change the next one", () => {
-  const first = buildReconcileRequest({ manifestPath: "x", appSlug: "a", engineAuthMode: "copilot-requests", ghAwVersionPin: "1.0.1" });
+  const first = buildReconcileRequest({ manifestPath: "x", appSlug: "a", engineAuthMode: "copilot-requests", ghAwVersionPin: "1.2.2" });
   first.securityBaseline.grantedAppPermissions.admin = "write";
-  const second = buildReconcileRequest({ manifestPath: "x", appSlug: "a", engineAuthMode: "copilot-requests", ghAwVersionPin: "1.0.1" });
+  const second = buildReconcileRequest({ manifestPath: "x", appSlug: "a", engineAuthMode: "copilot-requests", ghAwVersionPin: "1.2.2" });
   assert.deepEqual(second.securityBaseline.grantedAppPermissions, MAP);
 });
 

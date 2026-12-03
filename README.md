@@ -11,13 +11,13 @@ The factory keeps a fleet of GitHub repositories current with agentic workflows.
 ## Prerequisites
 
 - **Node.js 22 or newer** and **git**.
-- **GitHub CLI (`gh`) with the gh-aw extension, version 1.0.1 or newer.** Install it with `gh extension install github/gh-aw`, or upgrade it with `gh extension upgrade gh-aw`, and check it with `gh aw version`.
+- **GitHub CLI (`gh`) with the gh-aw extension, version 1.2.2 or newer.** Install it with `gh extension install github/gh-aw`, or upgrade it with `gh extension upgrade gh-aw`, and check it with `gh aw version`.
 - A GitHub account that can register a GitHub App, or an App that you already have, and admin rights on your orchestrator repository to set its variables and secrets.
 - An account for the AI engine that you choose with `--engine`: Copilot (the default), Claude, Codex, Gemini or Pi.
 
-**Why gh-aw 1.0.1.** Advisory `GHSA-8h78-hpm7-29gg` affects gh-aw `>= 0.83.3` and `< 0.85.4`: those releases wrote raw process output into the `safe-outputs-items` artifact, which can expose CI trigger tokens. The fix is in 0.85.4. This project requires 1.0.1, which is the floor it chose. `sdlc-bootstrap` and `sdlc-onboard` refuse to run with an older gh-aw, and a reconcile request has to carry a baseline of 1.0.1. Upgrading the CLI is not enough: existing `.lock.yml` files keep the SHA-pinned action references of the release that compiled them, so run `gh aw upgrade` and commit the regenerated `.lock.yml` files.
+**Why gh-aw 1.2.2.** It is the stable release whose AI-credit guardrails (`max-ai-credits`, `max-daily-ai-credits`) and OpenTelemetry export (`observability.otlp`) this project configures (see [FinOps and observability](docs/manifest.md#finops-and-observability)), and it is later than the fix for advisory `GHSA-8h78-hpm7-29gg`, which affects gh-aw `>= 0.83.3` and `< 0.85.4`: those releases wrote raw process output into the `safe-outputs-items` artifact, which can expose CI trigger tokens. The fix is in 0.85.4. This project requires 1.2.2, which is the floor it chose. `sdlc-bootstrap` and `sdlc-onboard` refuse to run with an older gh-aw, and a reconcile request has to carry a baseline of 1.2.2. Upgrading the CLI is not enough: existing `.lock.yml` files keep the SHA-pinned action references of the release that compiled them, so run `gh aw upgrade` and commit the regenerated `.lock.yml` files.
 
-If your global `gh aw` is older and you cannot replace it, install 1.0.1 or newer into a separate directory and point `SDLC_GH_AW_DATA_HOME` at it. The commands then use it as `XDG_DATA_HOME` unless you have set that yourself.
+If your global `gh aw` is older and you cannot replace it, install 1.2.2 or newer into a separate directory and point `SDLC_GH_AW_DATA_HOME` at it. The commands then use it as `XDG_DATA_HOME` unless you have set that yourself.
 
 ## Install
 
@@ -77,7 +77,7 @@ npx sdlc-bootstrap [--manifest sdlc.yaml] [--owner <user-or-org>] [--app-name <u
 
 One command turns the orchestrator repository into a running one. In order, it:
 
-1. checks that gh-aw is 1.0.1 or newer;
+1. checks that gh-aw is 1.2.2 or newer;
 2. reads the manifest and resolves the orchestrator repository from `origin`;
 3. registers a GitHub App through GitHub's manifest flow in your browser, or uses the one that `APP_CLIENT_ID` and `APP_PRIVATE_KEY` name, and checks that its permissions stay within a fixed ceiling;
 4. checks, for up to ten minutes, that the App is installed with the required permissions on every repository that it needs, and after a new registration sends you to the installation page of each account;
@@ -164,7 +164,7 @@ An update is one pull request. The tag in `package.json` is readable; the lockfi
 
    For a public factory repository, `npm install "github:<owner>/ai-sdlc-factory#vX.Y.Z" --ignore-scripts` is enough.
 
-2. Regenerate the workflows with the new renderer, using the same request file as before (it needs gh-aw 1.0.1 or newer):
+2. Regenerate the workflows with the new renderer, using the same request file as before (it needs gh-aw 1.2.2 or newer):
 
    ```text
    npx sdlc-reconcile --request <request.json>
@@ -191,7 +191,7 @@ npm test
 node tools/leak-guard/scan.mjs --tree
 ```
 
-`npm test` runs the suites under `tests/`; it takes a while, so run one file while you work, for example `node --test tests/s5/readme.test.mjs`. Tests that need the real gh-aw run only when `SDLC_REAL_GH_AW=1` is set, and use `SDLC_GH_AW_DATA_HOME` when your global gh-aw is older than 1.0.1.
+`npm test` runs the suites under `tests/`; it takes a while, so run one file while you work, for example `node --test tests/s5/readme.test.mjs`. Tests that need the real gh-aw run only when `SDLC_REAL_GH_AW=1` is set, and use `SDLC_GH_AW_DATA_HOME` when your global gh-aw is older than 1.2.2.
 
 `examples/` is a synthetic reference preset, built to exercise every feature of the factory: a manifest, its instructions and scripts, and the workflows that the renderer produces for it. Every name, schedule and command in it is invented, and its committed workflows are the golden output that the tests compare the renderer with. After you change anything that alters rendered output, regenerate it and review the diff:
 

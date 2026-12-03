@@ -205,7 +205,7 @@ test("the files around the manifest: the reference request is the s1 one, the co
   assert.equal(request.appSlug, "example-orchestrator");
   assert.equal(request.engineAuthMode, "copilot-pat");
   assert.equal(request.manifestPath, "sdlc.yaml");
-  assert.equal(read(".gh-aw-version"), "v1.0.1\n");
+  assert.equal(read(".gh-aw-version"), "v1.2.2\n");
   assert.equal(fs.existsSync(engineAbs("examples", "prompts")), false);
   assert.deepEqual(fs.readdirSync(engineAbs("examples", "scripts")).sort(), ["check-sources.mjs", "classify-report.mjs", "classify-runs.mjs", "validate-example.mjs"]);
 });

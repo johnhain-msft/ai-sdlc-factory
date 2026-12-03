@@ -36,8 +36,8 @@ test("AC1: the schema compiles in strict mode and validates the minimal fixture,
   assert.deepEqual(owners, ["acme-labs", "globex-corp"]);
 });
 
-test("AC1: the manifest has only the declared fleet, factory, state, prompt, dedupe and onboarding keys", () => {
-  assert.deepEqual(Object.keys(schema.properties).sort(), ["dedupe", "dependencyEdges", "engineApiKeySecret", "factory", "onboarding", "projects", "prompts", "protectedFilesExclude", "state"]);
+test("AC1: the manifest has only the declared fleet, factory, state, prompt, dedupe, onboarding, observability and budgets keys", () => {
+  assert.deepEqual(Object.keys(schema.properties).sort(), ["budgets", "dedupe", "dependencyEdges", "engineApiKeySecret", "factory", "observability", "onboarding", "projects", "prompts", "protectedFilesExclude", "state"]);
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.required, ["projects"]);
 });
@@ -146,7 +146,7 @@ test("AC3: deconflictInRepoSchedules is an enum with default none; the id list f
   assert.ok(!accepts(withMode("none", ["ci.yml"])), "ids are empty unless schedules are disabled");
 });
 
-test("AC4: a project is projectKey, repo, defaultBranch, driftAudit, the two deconflict keys and an optional autoMerge: false", () => {
+test("AC4: a project is projectKey, repo, defaultBranch, driftAudit, the two deconflict keys, an optional memoryPack and an optional autoMerge: false", () => {
   const project = schema.definitions.project;
   assert.deepEqual(Object.keys(project.properties).sort(), [
     "autoMerge",
@@ -154,6 +154,7 @@ test("AC4: a project is projectKey, repo, defaultBranch, driftAudit, the two dec
     "deconflictWorkflowIds",
     "defaultBranch",
     "driftAudit",
+    "memoryPack",
     "projectKey",
     "repo",
   ]);
@@ -206,11 +207,11 @@ test("AC4: an edge carries every key of AC33 except onBots, plus the policy keys
   }
 });
 
-test("AC21: driftAudit has ten required typed fields and optional agentSandbox, stagedScripts, dedupe, changePolicy and model", () => {
+test("AC21: driftAudit has ten required typed fields and optional agentSandbox, stagedScripts, dedupe, changePolicy, model, observability and budgets", () => {
   const audit = schema.definitions.driftAudit;
   const fields = ["enabled", "schedule", "upkeepStrategy", "instructions", "instructionsFile", "knowledgeSources", "buildCommands", "verifyCommands", "draft", "reviewers"];
   assert.deepEqual([...audit.required].sort(), [...fields].sort());
-  assert.deepEqual(Object.keys(audit.properties).sort(), [...fields, "agentSandbox", "stagedScripts", "dedupe", "changePolicy", "model"].sort());
+  assert.deepEqual(Object.keys(audit.properties).sort(), [...fields, "agentSandbox", "stagedScripts", "dedupe", "changePolicy", "model", "observability", "budgets"].sort());
   for (const field of fields) {
     rejectsNaming(mutate(base(), (copy) => delete firstProject(copy).driftAudit[field]), field);
   }

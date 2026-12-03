@@ -28,7 +28,7 @@ const SHA = "4".repeat(40);
 const TOKEN = ["github", "pat", "A1b2C3d4E5f6G7h8I9j0".repeat(3)].join("_");
 const SECRET = ["OnlyAlphabetic", "SyntheticSecret"].join("");
 const repos = () => fixtureRepos({ "example-owner/node-app": "node-app", "example-owner/edge-ok": "edge-ok" });
-const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.0.1\n" : "", stderr: "" });
+const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.2.2\n" : "", stderr: "" });
 const onboard = (scenario, args, extra = {}) => scenario.onboard(args, { env: scenario.env(scenario.appCredentials()), runGh: fastGh, ...extra });
 
 async function assertRefusedWithoutEffects(scenario, args, secret) {

@@ -106,7 +106,7 @@ test("the document model: a source is its frontmatter and its body, a lock keeps
   assert.ok(source.body.length > 100 && Array.isArray(source.value["pre-agent-steps"]));
   const lock = parseDocument(`${W}/drift-docs-site.lock.yml`, read(W, "drift-docs-site.lock.yml"));
   assert.equal(lock.kind, "lock");
-  assert.equal(lock.meta.compiler_version, "v1.0.1");
+  assert.equal(lock.meta.compiler_version, "v1.2.2");
   assert.notEqual(canonical({ kind: "json", value: { a: 1, b: 2 } }), canonical({ kind: "json", value: { b: 2, a: 1 } }));
   const diff = unifiedDiff("x.yml", "a\nb\nc\nd\ne", "a\nb\nX\nd\ne");
   assert.equal(diff.changed, 2);

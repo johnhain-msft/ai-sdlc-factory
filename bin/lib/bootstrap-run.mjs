@@ -4,7 +4,7 @@
 // Order of work: --help alone (prints the usage and stops, with no gh-aw needed); the gh-aw gate (AC6); the flags (AC8); the manifest, the central repository and the same-owner
 // preflight (AC4, AC19); the credentials (AC10, AC17, AC27, AC28); the App (existing credentials or the loopback
 // manifest flow, AC11-AC17) and the permission ceiling (AC35); the installations (AC18-AC20); the variables
-// (AC21-AC24); the secrets (AC25-AC29); the opt-in deconfliction (AC30-AC32); S1 through C1 (AC33-AC39); the
+// (AC21-AC24, and the gh-aw defaults of the manifest's FinOps blocks: SPEC-07 AC10); the secrets (AC25-AC29); the opt-in deconfliction (AC30-AC32); S1 through C1 (AC33-AC39); the
 // readiness checks (AC42); and the BootstrapSummaryReport on stdout (AC43, AC44).
 
 import { SdlcError } from "./errors.mjs";
@@ -22,7 +22,9 @@ import { runManifestFlow } from "./manifest-flow.mjs";
 import { convertManifestCode, lookupOwner, verifyAppPermissions } from "./github-app.mjs";
 import {
   APP_CLIENT_ID_VARIABLE,
+  finopsVariablesOf,
   upsertAppClientId,
+  upsertVariable,
 } from "./actions-variables.mjs";
 import { seedDialectOf, seedStateVariables, stateVariablePlan } from "./state-variables.mjs";
 import { APP_PRIVATE_KEY_SECRET, assertSecretsValid, collectEngineCredentials, uploadSecrets } from "./actions-secrets.mjs";
@@ -68,6 +70,8 @@ async function bootstrap(argv, ctx) {
   assertDownstreamsShareOwner(manifest, central.slug);
   deconflictTargets(manifest);
   const statePlan = stateVariablePlan(edges);
+  // the gh-aw defaults of the FinOps and observability blocks of the manifest, worked out now so that a limit that cannot be written stops the run before anything is (SPEC-07 AC10)
+  const finopsVariables = finopsVariablesOf(manifest);
 
   // The App path (AC10, AC17) and every credential value, validated before anything is registered or written (AC28).
   const credentials = readAppCredentials(env);
@@ -151,6 +155,8 @@ async function bootstrap(argv, ctx) {
     const clientIdWrite = await upsertAppClientId({ api, repo: central.slug }, app.clientId);
     variablesSet.push(clientIdWrite.name);
     variablesSet.push(...(await seedStateVariables({ api, repo: central.slug, plan: statePlan, nowIso: ctx.now().toISOString(), logger, dialect: seedDialectOf(manifest) })));
+    // The gh-aw defaults of the guardrails are upserted (PATCH, then POST on 404) and nothing is deleted: a default that the manifest no longer sets stays as it is.
+    for (const { name, value } of finopsVariables) variablesSet.push((await upsertVariable({ api, repo: central.slug }, name, value)).name);
 
     // AC25-AC29: secrets, each validated and encrypted before the first PUT.
     const secretsSet = await uploadSecrets({

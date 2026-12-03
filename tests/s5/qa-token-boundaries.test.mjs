@@ -13,7 +13,7 @@ const SHA = "4".repeat(40);
 const github = (prefix) => [prefix, SAMPLE.repeat(2)].join("_");
 const fineGrained = ["github", "pat", SAMPLE.repeat(3)].join("_");
 const aws = (prefix) => `${prefix}${"Z".repeat(16)}`;
-const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.0.1\n" : "", stderr: "" });
+const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.2.2\n" : "", stderr: "" });
 
 const variants = [
   ...["ghu", "ghr"].map((prefix) => [`GitHub ${prefix}`, github(prefix)]),

@@ -1,14 +1,15 @@
 // The gh-aw version gate (AC6, AC7): both entry points call assertGhAwVersion() before anything else,
-// so nothing is read, written, bound or sent while the local gh-aw is older than 1.0.1, the release
-// after the 0.85.4 fix for GHSA-8h78-hpm7-29gg.
+// so nothing is read, written, bound or sent while the local gh-aw is older than 1.2.2, the stable release whose AI-credit guardrails
+// (max-ai-credits, max-daily-ai-credits) and OTLP export (observability.otlp) this factory configures. That release is later than 1.0.1, the one after the
+// 0.85.4 fix for GHSA-8h78-hpm7-29gg, so the advisory stays covered.
 //
 // The version is reported by `gh aw version` (the "version" subcommand of `gh aw --help`, which prints
-// "gh aw version v1.0.1" on stdout on gh-aw v1.0.1, and "gh aw version v0.86.2" on stderr on gh-aw v0.86.2); `gh aw --version`
+// "gh aw version v1.2.2" on stdout on gh-aw v1.2.2 and v1.0.1, and "gh aw version v0.86.2" on stderr on gh-aw v0.86.2); `gh aw --version`
 // (the flag of the same help text) is the fallback for a CLI that rejects the subcommand. Both streams are read.
 
 import { SdlcError } from "./errors.mjs";
 
-export const MIN_GH_AW_VERSION = "1.0.1";
+export const MIN_GH_AW_VERSION = "1.2.2";
 export const ADVISORY_ID = "GHSA-8h78-hpm7-29gg";
 export const VERSION_COMMANDS = Object.freeze([Object.freeze(["aw", "version"]), Object.freeze(["aw", "--version"])]);
 
@@ -84,7 +85,7 @@ function remediation() {
 }
 
 /**
- * Aborts unless the local gh-aw is >= 1.0.1. Returns the accepted version without a leading "v";
+ * Aborts unless the local gh-aw is >= 1.2.2. Returns the accepted version without a leading "v";
  * that string is the ghAwVersionPin that S5 sends to S1 (AC7, AC34).
  */
 export async function assertGhAwVersion(runGh) {
@@ -92,7 +93,7 @@ export async function assertGhAwVersion(runGh) {
   const shown = version === null ? `unreadable (${raw === "" ? "no output" : JSON.stringify(raw.slice(0, 200))})` : version.text;
   if (version === null || compareVersions(version, parseVersion(MIN_GH_AW_VERSION)) < 0) {
     throw new SdlcError(
-      `gh-aw >= ${MIN_GH_AW_VERSION} is required because of ${ADVISORY_ID} ` +
+      `gh-aw >= ${MIN_GH_AW_VERSION} is required: it is the stable release whose AI-credit guardrails and OTLP export this factory configures, and it is later than the fix for ${ADVISORY_ID} ` +
         "(gh-aw >= 0.83.3 and < 0.85.4 wrote raw process output into the safe-outputs-items artifact, which can expose CI trigger tokens). " +
         `Detected version: ${shown}. ${remediation()}`,
       { code: "gh-aw-version" },

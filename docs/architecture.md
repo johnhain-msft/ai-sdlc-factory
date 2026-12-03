@@ -32,7 +32,7 @@ The reconciler is a pure renderer with a transaction around it. Given the manife
 4. writes them and compiles them with `gh aw compile --strict --purge`;
 5. rolls every file back to its previous bytes if anything fails.
 
-Three commands run it: `sdlc-reconcile` runs it alone, `sdlc-bootstrap` runs it after setting up the GitHub App, variables and secrets, and `sdlc-onboard` runs it after adding a repository to the manifest. gh-aw 1.0.1 or newer is required, because earlier releases are affected by an advisory (see the [README](../README.md#prerequisites)).
+Three commands run it: `sdlc-reconcile` runs it alone, `sdlc-bootstrap` runs it after setting up the GitHub App, variables and secrets, and `sdlc-onboard` runs it after adding a repository to the manifest. gh-aw 1.2.2 or newer is required, because earlier releases are affected by an advisory (see the [README](../README.md#prerequisites)).
 
 ## The generated workflows
 

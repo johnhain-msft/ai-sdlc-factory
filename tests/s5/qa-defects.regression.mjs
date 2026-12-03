@@ -13,7 +13,7 @@ import { Capture, createScenario, createWorkspace, fixtureRepos, recordFsWrites 
 import { createLogger } from "../../bin/lib/logger.mjs";
 import { loopback } from "./helpers/loopback-client.mjs";
 
-const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.0.1\n" : "", stderr: "" });
+const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.2.2\n" : "", stderr: "" });
 const repos = () => fixtureRepos({ "example-owner/node-app": "node-app", "example-owner/edge-ok": "edge-ok" });
 const runOnboard = (scenario, args) => scenario.onboard(args, { env: scenario.env(scenario.appCredentials()), runGh: fastGh });
 

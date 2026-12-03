@@ -17,9 +17,9 @@ export const REFERENCE_REQUEST = Object.freeze({
   appPrivateKeySecret: "APP_PRIVATE_KEY",
   pollStateVarPrefix: "SDLC_SYNC_STATE_",
   engineAuthMode: "copilot-pat",
-  ghAwVersionPin: ">=v1.0.1",
+  ghAwVersionPin: ">=v1.2.2",
   securityBaseline: {
-    minGhAwVersion: "1.0.1",
+    minGhAwVersion: "1.2.2",
     grantedAppPermissions: { contents: "write", pull_requests: "write", issues: "write", actions: "write", variables: "write", metadata: "read" },
     requireStrictMode: true,
     requireThreatDetection: true,
