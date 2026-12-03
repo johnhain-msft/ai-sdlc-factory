@@ -162,6 +162,45 @@ test("AC55: a rejection that is not about protected_files is not retried and is 
   }
 });
 
+// gh-aw 1.2.2 accepts the key, but its schema refuses an exclude pattern that begins with a slash, and the renderer writes such a pattern for an exact path (SPEC-07 AC20)
+const LEADING_SLASH = { mode: "leading-slash-protected-files" };
+
+test("gh-aw 1.2.2: a compiler that refuses a leading-slash protected_files pattern is answered with the strict-only config, once, and the whole fleet compiles", async () => {
+  const workspace = createWorkspace({ manifestText: withList(["keep.md", "/docs/changelog.md"]), instructions: true, compile: LEADING_SLASH });
+  try {
+    const notes = [];
+    const result = await reconcile(request, { cwd: workspace.dir, env: workspace.shims.env(), log: (line) => notes.push(line) });
+    assert.equal(result.status, "ok", JSON.stringify(result.validationResults));
+    assert.equal(workspace.read(AW), '{\n  "strict": true\n}\n', "the key that the compiler refuses is not written");
+    assert.equal(workspace.shims.compileCalls().length, 2, "the refused attempt and the retry");
+    assert.equal(notes.length, 1, notes.join("\n"));
+    assert.ok(notes[0].includes("protected_files") && notes[0].includes("strict: true only"), notes[0]);
+    for (const name of [...preset.projects.filter((project) => project.driftAudit.enabled).map((project) => `drift-${project.projectKey}.md`), "sdlc-onboard.md"]) {
+      const handler = parseWorkflow(workspace.read(`.github/workflows/${name}`)).frontmatter["safe-outputs"]["create-pull-request"];
+      assert.deepEqual(handler["protected-files"], { policy: "blocked", exclude: ["/docs/changelog.md", "keep.md"] }, `${name}: the list still reaches every handler`);
+    }
+    const settled = workspace.hash();
+    assert.equal((await workspace.reconcile(request)).status, "ok");
+    assert.equal(workspace.hash(), settled, "a second run changes nothing");
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("gh-aw 1.2.2: a list with no leading slash is accepted as it is: no retry, and the key stays in aw.json", async () => {
+  const workspace = createWorkspace({ manifestText: withList(["keep.md", "docs/"]), instructions: true, compile: LEADING_SLASH });
+  try {
+    const notes = [];
+    const result = await reconcile(request, { cwd: workspace.dir, env: workspace.shims.env(), log: (line) => notes.push(line) });
+    assert.equal(result.status, "ok", JSON.stringify(result.validationResults));
+    assert.deepEqual(JSON.parse(workspace.read(AW)), { strict: true, protected_files: { exclude: ["docs/", "keep.md"] } });
+    assert.equal(workspace.shims.compileCalls().length, 1);
+    assert.deepEqual(notes, []);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
 test("AC55: protected-files exclude entries of drift and onboarding handlers are the manifest's list", () => {
   const workspace = createWorkspace({ manifestText: withList(["notes.md", "/docs/changelog.md"]), instructions: true });
   try {

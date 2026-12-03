@@ -152,8 +152,8 @@ test("the only reconciler-owned file that the package installs is the onboarding
 
 // The real compiler validates a repository-root aw.yml before it compiles (the gh-aw document: "gh aw compile validates repository-root manifests before
 // compilation"). It needs workflows to compile, so the scratch repository holds the package as an orchestrator has it after `gh aw add`: the manifest, the README,
-// the payload and the installed workflow. Opt-in, because it needs the gh-aw CLI: SDLC_REAL_GH_AW=1 (and SDLC_GH_AW_DATA_HOME for an isolated install of 1.0.1 or newer).
-const realCompiler = { skip: process.env.SDLC_REAL_GH_AW === "1" ? false : "set SDLC_REAL_GH_AW=1 to run the real gh-aw compiler (it needs the gh-aw CLI, version 1.0.1 or newer)" };
+// the payload and the installed workflow. Opt-in, because it needs the gh-aw CLI: SDLC_REAL_GH_AW=1 (and SDLC_GH_AW_DATA_HOME for an isolated install of 1.2.2 or newer).
+const realCompiler = { skip: process.env.SDLC_REAL_GH_AW === "1" ? false : "set SDLC_REAL_GH_AW=1 to run the real gh-aw compiler (it needs the gh-aw CLI, version 1.2.2 or newer)" };
 
 function compileWith(text) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sdlc-s5-awyml-"));

@@ -78,7 +78,7 @@ pre-agent-steps:
       CORRELATION_ID: ${{ inputs.correlation_id }}
       EXTRA_INSTRUCTIONS: ${{ inputs.extra_instructions }}
       DRY_RUN: ${{ inputs.dry_run }}
-    run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/prepare-run.mjs" --out /tmp/gh-aw/agent --target-repo "$TARGET_REPO_INPUT" --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN" --factory-dir node_modules/ai-sdlc-factory --stage-scripts scripts/validate-example.mjs
+    run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/prepare-run.mjs" --out /tmp/gh-aw/agent --target-repo "$TARGET_REPO_INPUT" --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN" --upkeep-strategy code-quality-and-improvement-scan --factory-dir node_modules/ai-sdlc-factory --stage-scripts scripts/validate-example.mjs
   - name: Deduplicate open pull requests
     env:
       CONFIGURED_TARGET_REPO: example-org/lab-content
@@ -93,6 +93,8 @@ pre-agent-steps:
     env:
       CONFIGURED_TARGET_REPO: example-org/lab-content
     run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/snapshot-watch-sources.mjs" --out /tmp/gh-aw/agent --project agent-kit --checkout lab-content --previous /tmp/gh-aw/agent/previous
+  - name: Build code quality and improvement work list
+    run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/scan-code-quality.mjs" --out /tmp/gh-aw/agent --checkout lab-content
   - name: Upload the watch index
     if: inputs.dry_run != true
     uses: actions/upload-artifact@v4
@@ -343,6 +345,8 @@ Read `/tmp/gh-aw/agent/run-context.json` before you start; the orchestrator wrot
 
 Scan the target's code for quality improvements and produce suggestions; a project may open them as draft pull requests.
 
+Before you started, a read-only scan of the target's code wrote the work list for this strategy to `/tmp/gh-aw/agent/sources/changes.md`: numbered items under `## Test coverage gaps`, `## Static-analysis findings` and `## Lint and maintainability debt`, a bounded number of them, chosen by category priority and then by path. The scan is pattern-based and ran none of the target's code, so every item is a lead: read the code before you act on it, and treat an item that turns out to be no problem as not relevant. Resolve the items that this project's own build and verify commands can check, and list the others in the drift report. An implementation run has no such file: it starts from the drift report, which carries the items of that list.
+
 ## Change policy: corrections-only
 
 Within the limits of the registration instructions, your pull request applies corrections only: a change where a corroborated source contradicts what this repository says. Source-backed additions (content that the sources announce and this repository does not cover yet) and judgement calls are not applied, and are never listed under `## Recommended`: list them under `## For a human`, which the implementation of the report leaves alone.
@@ -358,7 +362,7 @@ Snapshots of these pages are in `/tmp/gh-aw/agent/sources/` (see `manifest.json`
 
 ## What changed since the last run
 
-Start with `/tmp/gh-aw/agent/sources/changes.md`. It compares this run's snapshots with the watch index of the last successful run (its first line names that run, or says that there is none and why) and lists the changelog, feed and release entries that are new since then, each once with the sources that list it, the pages and cited pages whose text changed, with the files of this repository that cite them, and the sources that could not be fetched.
+Start with `/tmp/gh-aw/agent/sources/changes.md`. It begins with the work list of this project's upkeep strategy, which a scan of this repository's code wrote before you started: numbered items under `## Test coverage gaps`, `## Static-analysis findings` and `## Lint and maintainability debt`, a bounded number of them, chosen by category priority and then by path; `/tmp/gh-aw/agent/sources/code-quality-scan.json` counts every finding, the ones that the list leaves out included. The watched sources follow between the markers `<!-- watched-sources:begin -->` and `<!-- watched-sources:end -->`: the changelog, feed and release entries that are new since the last successful run, each once with the sources that list it, the pages and cited pages whose text changed, with the files of this repository that cite them, and the sources that could not be fetched.
 
 When a source's first page lists none of the entries that the baseline knew, the snapshot step has read its older pages until one does, up to a limit; a source that still does not reach the baseline is listed under `## Possible gaps` with the period that neither run saw. Open the older pages of that source for that period yourself, decide those entries as well, and name the gap under `## Limitations` when you cannot.
 

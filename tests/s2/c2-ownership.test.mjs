@@ -12,10 +12,11 @@ import { DEFAULT_OUT, outDirectory } from "../../src/drift/lib/cli.mjs";
 import { run as escalate } from "../../src/drift/escalate-gate-failure.mjs";
 import { run as prepare } from "../../src/drift/prepare-run.mjs";
 import { run as snapshot } from "../../src/snapshot-watch-sources.mjs";
+import { STRATEGY_SCANNERS } from "../../src/lib/upkeep-strategies.mjs";
 import { importExampleScript } from "../helpers/example-scripts.mjs";
 import { presetAbs } from "../helpers/preset.mjs";
 import { targetFiles } from "../helpers/target-fixture.mjs";
-import { abs, DRIFT_KEYS, driftWorkflow, driftWorkflowText, factoryScriptPath, fixture, listTree, readText, script, tempDir, WORKFLOWS } from "./helpers/fixtures.mjs";
+import { abs, DRIFT_KEYS, driftPreset, driftWorkflow, driftWorkflowText, factoryScriptPath, fixture, listTree, readText, script, tempDir, WORKFLOWS } from "./helpers/fixtures.mjs";
 import { createRepo } from "./helpers/git-fixture.mjs";
 import { createOrchestratorWorkspace, invoke, isUnder, recordingFs } from "./helpers/run-script.mjs";
 import { cleanEnv, createFakeFetch, json, runNode } from "./helpers/stub-server.mjs";
@@ -180,11 +181,16 @@ for (const key of DRIFT_KEYS) {
     assert.match(text, /src\/drift\/previous-watch-index\.mjs/);
     assert.match(text, /src\/drift\/escalate-gate-failure\.mjs/);
     const { frontmatter } = driftWorkflow(key);
-    const [prepareStep, dedupeStep, previousStep, snapshotStep, uploadStep] = frontmatter["pre-agent-steps"].slice(2);
-    for (const [step, relative] of [[prepareStep, "drift/prepare-run.mjs"], [dedupeStep, "drift/dedupe-open-prs.mjs"], [previousStep, "drift/previous-watch-index.mjs"], [snapshotStep, "snapshot-watch-sources.mjs"]]) {
+    const steps = frontmatter["pre-agent-steps"].slice(2);
+    const [prepareStep, dedupeStep, previousStep, snapshotStep] = steps;
+    const scanner = STRATEGY_SCANNERS[driftPreset(key).driftAudit.upkeepStrategy];
+    const uploadStep = steps.find((step) => step.uses === "actions/upload-artifact@v4");
+    const scripts = [[prepareStep, "drift/prepare-run.mjs"], [dedupeStep, "drift/dedupe-open-prs.mjs"], [previousStep, "drift/previous-watch-index.mjs"], [snapshotStep, "snapshot-watch-sources.mjs"]];
+    if (scanner) scripts.push([steps[4], scanner.script.slice("src/".length)]);
+    for (const [step, relative] of scripts) {
       assert.ok(step.run.startsWith(`node "${factoryScriptPath(relative)}" --out /tmp/gh-aw/agent `), step.run);
     }
-    assert.equal(uploadStep.with.path, "/tmp/gh-aw/agent/sources/watch-index.json", "the upload reads the index that the snapshot wrote under the artifact directory");
+    assert.equal(uploadStep.with.path, "/tmp/gh-aw/agent/sources/watch-index.json", "the upload reads the index that the snapshot wrote under the artifact directory, and that the scanner of the strategy added to");
     for (const step of frontmatter["pre-agent-steps"]) {
       assert.equal(/\.github\/workflows|network\.allowed|on\.bots|safe-outputs/.test(step.run ?? ""), false, `${step.name}: the step names no S1-owned location`);
     }

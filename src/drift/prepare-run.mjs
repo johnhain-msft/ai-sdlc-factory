@@ -3,14 +3,16 @@
 //
 //   node src/drift/prepare-run.mjs --out /tmp/gh-aw/agent --target-repo "$TARGET_REPO_INPUT" \
 //     --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN" \
-//     [--factory-dir <directory> --stage-scripts <script>[,<script>...]]
+//     [--upkeep-strategy <strategy>] [--factory-dir <directory> --stage-scripts <script>[,<script>...]]
 //
 // The configured target repository comes from CONFIGURED_TARGET_REPO (or --configured-target-repo), and the target
 // checkout is <workspace>/<repository name> unless --checkout names another directory.
 //
 // The step exits 1, before the agent starts, when a non-empty target_repo differs from the configured repository. It
 // writes <out>/run-context.json with the correlation id, the dispatch inputs and the base commit of the target checkout
-// (`baseSha`). The verification steps that run after the agent do not read that file for the base commit, because the agent can
+// (`baseSha`). When --upkeep-strategy is given (the renderer passes the `upkeepStrategy` of the project; SPEC-07 AC16), it has to be one of the
+// four values of that enum, and the file holds it as an eighth key, `upkeep_strategy`; without the flag the file has exactly the seven keys that it always had.
+// The verification steps that run after the agent do not read that file for the base commit, because the agent can
 // edit anything under <out>: when the runner provides GITHUB_ENV, this step also appends SDLC_BASE_SHA=<base commit> to it, and
 // the runner hands that variable to every later step (the validator of the audit compares the checkout against it). For a
 // dry run it also leaves <out>/dry-run-proposal.json, the file in which the agent records the pull request it would have proposed and the
@@ -28,6 +30,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { factoryDirProblem, normalizeFactoryDir, stagedScriptProblem } from "../lib/factory-block.mjs";
+import { UPKEEP_STRATEGIES } from "../lib/upkeep-strategies.mjs";
 import { parseBoolean, parseFlags, repoName, requireSlug, UsageError } from "./lib/args.mjs";
 import { writeFilesAtomically } from "./lib/atomic.mjs";
 import { BASE_SHA_VARIABLE, outDirectory, resolveIo, runAsMain, stableJson, VALIDATOR_STAGE_DIRECTORY, workspaceOf } from "./lib/cli.mjs";
@@ -41,6 +44,7 @@ const OPTIONS = {
   "correlation-id": { type: "string" },
   "extra-instructions": { type: "string" },
   "dry-run": { type: "string" },
+  "upkeep-strategy": { type: "string" },
   "factory-dir": { type: "string" },
   "stage-scripts": { type: "string" },
 };
@@ -218,12 +222,24 @@ export function stageValidator(io, { workspace, factoryDir, factoryRoot = PACKAG
   }
 }
 
+/**
+ * What --upkeep-strategy asks for: null when the flag is not given (the run context then has the seven keys that it always had), else one of the four values of the
+ * `upkeepStrategy` enum. A flag that is given and is none of them (an empty value included) is a usage error, before anything is read or written.
+ */
+function upkeepStrategyOf(flags) {
+  if (flags["upkeep-strategy"] === undefined) return null;
+  const given = String(flags["upkeep-strategy"]);
+  if (!UPKEEP_STRATEGIES.includes(given)) throw new UsageError(`--upkeep-strategy must be one of ${UPKEEP_STRATEGIES.join(", ")}, got '${given.slice(0, 80)}'`);
+  return given;
+}
+
 /** @returns {Promise<number>} the exit code */
 export async function run(argv, ioInput = {}) {
   const io = resolveIo(ioInput);
   try {
     const flags = parseFlags(argv, OPTIONS);
     const staging = stagingRequest(flags);
+    const upkeepStrategy = upkeepStrategyOf(flags);
     const configured = requireSlug(flags["configured-target-repo"] ?? io.env.CONFIGURED_TARGET_REPO, "the configured target repository (CONFIGURED_TARGET_REPO)");
     const requested = String(flags["target-repo"] ?? "").trim();
     if (requested !== "" && requested.toLowerCase() !== configured.toLowerCase()) {
@@ -253,6 +269,7 @@ export async function run(argv, ioInput = {}) {
           correlation_id: correlationId,
           extra_instructions: extra,
           dry_run: dryRun,
+          ...(upkeepStrategy === null ? {} : { upkeep_strategy: upkeepStrategy }),
         }),
       },
     ];

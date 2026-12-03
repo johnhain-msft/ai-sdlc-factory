@@ -223,7 +223,7 @@ test("AC17/AC72: in the compiled lock detection and safe_outputs need the agent 
   }
 });
 
-test("AC4: the compiled workflows hold the generated jobs and the two custom ones (the v1.0.1 compiler folds pre_activation into activation), and each lock names its compiler", () => {
+test("AC4: the compiled workflows hold the generated jobs and the two custom ones (the v1.2.2 compiler folds pre_activation into activation), and each lock names its compiler", () => {
   for (const spec of AI) {
     const { jobs } = lockOf(spec);
     for (const name of ["activation", "agent", "detection", "safe_outputs", "finalize_poll_state", "escalate_failure"]) {

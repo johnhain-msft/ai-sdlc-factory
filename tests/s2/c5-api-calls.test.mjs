@@ -18,6 +18,8 @@ import { run as escalate } from "../../src/drift/escalate-gate-failure.mjs";
 import { run as prepare } from "../../src/drift/prepare-run.mjs";
 import { run as previousIndex } from "../../src/drift/previous-watch-index.mjs";
 import { run as readReport } from "../../src/drift/read-report.mjs";
+import { run as scanCodeQuality } from "../../src/drift/scan-code-quality.mjs";
+import { run as scanDependencies } from "../../src/drift/scan-dependencies.mjs";
 import { run as snapshot } from "../../src/snapshot-watch-sources.mjs";
 import { importExampleScript } from "../helpers/example-scripts.mjs";
 import { presetAbs } from "../helpers/preset.mjs";
@@ -87,6 +89,9 @@ async function runEveryScript() {
     await record("read-report", () => invoke(readReport, ["--out", path.join(workspace.out, "r"), "--target-repo", TARGET, "--report-issue", "5", "--project-key", "example", "--author", "example-app[bot]"], { ...common, env: cleanEnv({ GH_APP_INSTALLATION_TOKEN: "ghs_token" }) }));
     await record("previous-watch-index", () => invoke(previousIndex, ["--out", path.join(workspace.out, "p"), "--workflow", "drift-example.lock.yml", "--artifact", "sdlc-watch-index-example"], { ...common, env: cleanEnv({ GH_TOKEN: "ghs_jobtoken", GITHUB_REPOSITORY: CENTRAL, GITHUB_RUN_ID: "9" }) }));
     await record("snapshot (fixture manifest)", () => invoke(snapshot, ["--out", path.join(workspace.out, "c"), "--project", "snapshot-fixture", "--manifest", workspace.manifest, "--checkout", workspace.checkout, "--timeout-ms", "150"], { ...common, env: cleanEnv() }));
+    // the two scanners of the upkeep strategies (SPEC-07 AC14, AC15) read the checkout and nothing else: they are run here so that the requests of the whole suite include theirs, which are none
+    await record("scan-dependencies", () => invoke(scanDependencies, ["--out", path.join(workspace.out, "sd"), "--checkout", workspace.checkout], { ...common, env: cleanEnv() }));
+    await record("scan-code-quality", () => invoke(scanCodeQuality, ["--out", path.join(workspace.out, "sq"), "--checkout", workspace.checkout], { ...common, env: cleanEnv() }));
     for (const key of DRIFT_KEYS) {
       await record(`snapshot (preset ${key})`, async () => {
         const out = path.join(workspace.out, `preset-${key}`);
@@ -109,7 +114,7 @@ async function runEveryScript() {
 
 test("AC26: every script of src/drift/ is covered by this suite: the list below is the directory", () => {
   const scripts = fs.readdirSync(abs("src", "drift")).filter((entry) => entry.endsWith(".mjs")).sort();
-  assert.deepEqual(scripts, ["check-pr-response.mjs", "dedupe-open-prs.mjs", "escalate-gate-failure.mjs", "prepare-run.mjs", "previous-watch-index.mjs", "read-report.mjs"], "a new script needs a case in runEveryScript");
+  assert.deepEqual(scripts, ["check-pr-response.mjs", "dedupe-open-prs.mjs", "escalate-gate-failure.mjs", "prepare-run.mjs", "previous-watch-index.mjs", "read-report.mjs", "scan-code-quality.mjs", "scan-dependencies.mjs"], "a new script needs a case in runEveryScript");
 });
 
 let everyScript;
@@ -122,6 +127,8 @@ test("AC26: the only requests to an upstream-repository path are the GET of AC10
   const upstream = requests.filter((request) => CASE_INSENSITIVE_TARGET.test(request.path));
   assert.deepEqual(upstream.map(label), [`GET ${PULLS}`, `GET ${PULLS}`, `GET ${REPORT}`, `GET ${REPORT_PULLS}`], "the dedupe reads, once with each kind of credential, the report step reads the report and its open implementation, and nothing else touches the target repository");
   assert.deepEqual(calls["read-report"].requests.map(label), [`GET ${REPORT}`, `GET ${REPORT_PULLS}`]);
+  assert.deepEqual(calls["scan-dependencies"].requests, [], "the dependency scan makes no request at all");
+  assert.deepEqual(calls["scan-code-quality"].requests, [], "and neither does the code quality scan");
   assert.deepEqual(
     calls["dedupe (installation token)"].requests.map(label),
     [`GET ${PULLS}`],

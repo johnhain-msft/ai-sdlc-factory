@@ -8,6 +8,7 @@ import test from "node:test";
 import { run as dedupe } from "../../src/drift/dedupe-open-prs.mjs";
 import { run as escalate } from "../../src/drift/escalate-gate-failure.mjs";
 import { run as readReport } from "../../src/drift/read-report.mjs";
+import { STRATEGY_SCANNERS } from "../../src/lib/upkeep-strategies.mjs";
 import { DRIFT_KEYS, driftLock, driftPreset, driftWorkflow, driftWorkflowText, presetManifest, tempDir } from "./helpers/fixtures.mjs";
 import { invoke } from "./helpers/run-script.mjs";
 import { cleanEnv, createFakeFetch, json } from "./helpers/stub-server.mjs";
@@ -33,9 +34,17 @@ for (const key of DRIFT_KEYS) {
   test(`AC9: every pre-agent step of drift-${key} that reads the target uses the checkout path`, () => {
     const { frontmatter } = driftWorkflow(key);
     const [{ path: checkoutPath, repository }] = frontmatter.checkout;
-    const [prepare, deduplicate, previous, snapshot, upload] = frontmatter["pre-agent-steps"].slice(2);
+    const steps = frontmatter["pre-agent-steps"].slice(2);
+    const [prepare, deduplicate, previous, snapshot] = steps;
+    const scanner = STRATEGY_SCANNERS[driftPreset(key).driftAudit.upkeepStrategy];
+    const upload = steps.find((step) => step.uses === "actions/upload-artifact@v4");
     const named = (step) => /--checkout (\S+)/.exec(step.run)?.[1];
     assert.equal(named(snapshot), checkoutPath, "the snapshot step names the checkout path");
+    if (scanner) {
+      assert.equal(steps[4].name, scanner.step);
+      assert.equal(named(steps[4]), checkoutPath, "so does the scanner of the strategy, which reads the same checkout");
+      assert.equal("env" in steps[4], false, "and it is given no variable or credential");
+    }
     assert.equal(snapshot.env.CONFIGURED_TARGET_REPO, repository);
     assert.equal(named(prepare), undefined, "prepare-run derives it: <workspace>/<repository name>");
     assert.equal(nameOf(prepare.env.CONFIGURED_TARGET_REPO), checkoutPath, "from the configured repository, which names the same directory");
@@ -47,7 +56,7 @@ for (const key of DRIFT_KEYS) {
     assert.deepEqual([named(previous), previous.env], [undefined, { GH_TOKEN: "${{ github.token }}" }], `${previous.name}: no target, no App credential`);
     assert.deepEqual([upload.uses, "env" in upload, upload.with.path], ["actions/upload-artifact@v4", false, "/tmp/gh-aw/agent/sources/watch-index.json"], `${upload.name}: only the index`);
     // a step after the five S2 steps is the install of the dependencies of this very target: it runs in its checkout and is given no variable or credential
-    for (const step of frontmatter["pre-agent-steps"].slice(7)) {
+    for (const step of frontmatter["pre-agent-steps"].slice(7 + (scanner ? 1 : 0))) {
       assert.equal(step["working-directory"], checkoutPath, `${step.name}: runs in the checkout of the target`);
       assert.equal("env" in step, false, `${step.name}: holds no variable or credential`);
       assert.equal(step.run, "npm ci --ignore-scripts", `${step.name}: installs without running the lifecycle scripts of the target`);

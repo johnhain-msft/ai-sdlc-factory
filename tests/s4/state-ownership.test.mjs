@@ -10,12 +10,36 @@ import { AI, WORKFLOW_DIR, customJobs, lockTextOf, workflowOf } from "./helpers/
 const HELPERS = ["src/verify-immutable-gates.mjs", "src/ai-pull-request-result.mjs"];
 const ENGINE = [...HELPERS, ...fs.readdirSync(abs("src", "adaptation")).filter((name) => name.endsWith(".mjs")).map((name) => `src/adaptation/${name}`)];
 const sourceOf = (spec) => readText(abs(WORKFLOW_DIR, `${spec.id}.md`));
+const FALLBACK_STEP = /\(zero-install fallback\)$/;
 
-/** Every `run:` script of a workflow: the steps of the agent job and of the two custom jobs. */
-function scriptsOf(spec) {
+/** Every step of a workflow that runs a script: the steps of the agent job and of the two custom jobs. */
+function runStepsOf(spec) {
   const { frontmatter } = workflowOf(spec);
-  const steps = [...frontmatter.steps, ...frontmatter["pre-agent-steps"], ...frontmatter["post-steps"], ...Object.values(customJobs(spec)).flatMap((job) => job.steps)];
-  return steps.map((step) => String(step.run ?? "")).filter((text) => text !== "");
+  return [...frontmatter.steps, ...frontmatter["pre-agent-steps"], ...frontmatter["post-steps"], ...Object.values(customJobs(spec)).flatMap((job) => job.steps)].filter((step) => String(step.run ?? "") !== "");
+}
+
+/**
+ * Every `run:` script of a workflow. The zero-install fallback of a failure job (SPEC-07 AC13) is the one step that writes with `gh api`: an issue of the central repository, with the token of the job,
+ * when the install or the script before it failed. `fallback: false` leaves it out, for the checks that say what the rest of the workflow may do; it has a test of its own below.
+ */
+const scriptsOf = (spec, { fallback = true } = {}) => runStepsOf(spec).filter((step) => fallback || !FALLBACK_STEP.test(step.name ?? "")).map((step) => String(step.run));
+
+/** The frontmatter text of a workflow without the scripts of its fallback steps: they read CORRELATION_ID to name it in an issue, as src/update-poll-state.mjs does, and the step that binds it is still in the text. */
+function withoutFallbackScripts(text) {
+  const kept = [];
+  let inFallback = false;
+  let skip = null;
+  for (const line of text.split("\n")) {
+    if (skip !== null) {
+      if (line.trim() === "" || line.length - line.trimStart().length > skip) continue;
+      skip = null;
+    }
+    if (FALLBACK_STEP.test(line.trim().replace(/^- name: /, ""))) inFallback = true;
+    else if (/^\s*- /.test(line)) inFallback = false;
+    kept.push(line);
+    if (inFallback && /^\s*run: [|>]/.test(line)) skip = line.length - line.trimStart().length;
+  }
+  return kept.join("\n");
 }
 
 test("AC19: no helper or engine file names the state variable, the variables endpoint or the variable command", () => {
@@ -76,7 +100,7 @@ test("AC29: dispatch-inputs.json holds the ten inputs verbatim, and correlation_
   for (const spec of AI) {
     const text = sourceOf(spec);
     const bodyStart = text.indexOf("\n---\n", 4) + 5;
-    const uses = text.slice(0, bodyStart).split("\n").filter((line) => /correlation_id|CORRELATION_ID/.test(line));
+    const uses = withoutFallbackScripts(text.slice(0, bodyStart)).split("\n").filter((line) => /correlation_id|CORRELATION_ID/.test(line));
     assert.ok(uses.length > 0, `${spec.id}: the id is carried`);
     for (const line of uses) {
       const trimmed = line.trim();
@@ -96,11 +120,11 @@ test("AC29: dispatch-inputs.json holds the ten inputs verbatim, and correlation_
 
 test("AC71: no rendered step runs git push, a merge, an issue or pull-request command, or a gh api request with a write method against the downstream repository; the only write path is the safe output", () => {
   for (const spec of AI) {
-    const text = [...scriptsOf(spec), workflowOf(spec).body].join("\n");
+    const text = [...scriptsOf(spec, { fallback: false }), workflowOf(spec).body].join("\n");
     for (const banned of ["git push", "gh pr merge", "gh pr create", "gh pr edit", "gh issue", "gh release", "gh workflow run", "--method", "-X POST", "-X PATCH", "-X PUT", "-X DELETE"]) {
       assert.equal(text.includes(banned), false, `${spec.id}: ${banned}`);
     }
-    for (const script of scriptsOf(spec)) {
+    for (const script of scriptsOf(spec, { fallback: false })) {
       for (const line of script.split("\n").filter((candidate) => /(?:^|[\s;&|(`])gh\s/.test(candidate))) {
         assert.match(line, /gh api "repos\/[^"]+"/, `${spec.id}: the only gh call is a plain GET: ${line}`);
         assert.equal(/\s(-f|-F|--field|--raw-field|--input)\b/.test(line), false, `${spec.id}: ${line}`);
@@ -113,5 +137,25 @@ test("AC71: no rendered step runs git push, a merge, an issue or pull-request co
       ["create-pull-request"],
       `${spec.id}: the only handler`,
     );
+  }
+});
+
+test("AC71: the zero-install fallback of a failure job writes issues of the central repository and nothing else: no push, no merge, no pull request, no downstream path, no variable and no secret", () => {
+  for (const spec of AI) {
+    const fallbacks = runStepsOf(spec).filter((step) => FALLBACK_STEP.test(step.name ?? ""));
+    assert.equal(fallbacks.length, 2, `${spec.id}: one in finalize_poll_state and one in escalate_failure`);
+    for (const step of fallbacks) {
+      for (const banned of ["git ", "gh pr", "gh issue", "gh release", "gh workflow", "gh variable", "gh secret", "actions/variables", "--method", "-X PUT", "-X DELETE", "node ", "npm "]) {
+        assert.equal(step.run.includes(banned), false, `${spec.id} ${step.name}: ${banned}`);
+      }
+      const calls = step.run.split("\n").filter((line) => /(?:^|[\s;&|(`])gh\s/.test(line));
+      assert.ok(calls.length >= 2, `${spec.id}: the fallback reads and writes`);
+      for (const line of calls) {
+        assert.match(line, /gh api (?:-X (?:POST|PATCH) )?"repos\/\$\{GITHUB_REPOSITORY\}\/issues/, `${spec.id}: a call of the fallback names an issue of the central repository: ${line}`);
+        assert.equal(/repos\/\$\{DOWNSTREAM_REPO\}/.test(line), false, `${spec.id}: no call names the downstream repository: ${line}`);
+      }
+      assert.deepEqual(Object.keys(step.env ?? {}).sort(), ["CORRELATION_ID", "DOWNSTREAM_REPO", "GH_TOKEN", "RUN_URL", "UPSTREAM_SHA", "WORKFLOW_ID"], `${spec.id}: the environment of the fallback`);
+      assert.equal(step.env.GH_TOKEN, "${{ secrets.GITHUB_TOKEN }}", "with the token of the job and no other credential");
+    }
   }
 });

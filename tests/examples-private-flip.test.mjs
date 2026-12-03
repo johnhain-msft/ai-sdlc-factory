@@ -14,8 +14,8 @@ import { bodyOf, frontmatterOf, routerOf, workflowsOf } from "./helpers/rendered
 
 const W = ".github/workflows";
 const INSTALL_PUBLIC = { run: "npm ci --ignore-scripts" };
-// 3 AI cascades x 3 + 3 mechanical cascades x 2 + the router + 3 drift x 2 + 3 implement x 2; the onboarding workflow installs nothing.
-const PLACES = 28;
+// 3 AI cascades x 3 + 3 mechanical cascades x 2 + the router + 3 drift x 2 + 3 implement x 2 + the onboarding workflow, whose agent job runs the onboarding command.
+const PLACES = 29;
 
 const read = (...parts) => fs.readFileSync(engineAbs("examples", ...parts), "utf8");
 const request = JSON.parse(read("request.reference.json"));
@@ -61,7 +61,7 @@ function withoutAuth(value) {
   return value;
 }
 
-test("the private reference fleet installs the factory in twenty-eight places: each mints the token and installs with the three rewrites", () => {
+test("the private reference fleet installs the factory in twenty-nine places: each mints the token and installs with the three rewrites", () => {
   const { privateFiles } = fleet();
   const sites = stepArrays(privateFiles).flatMap((steps) => steps.flatMap((step, index) => (step?.id === "factory_token" ? [{ step, next: steps[index + 1] }] : [])));
   assert.equal(sites.length, PLACES);
@@ -74,7 +74,7 @@ test("the private reference fleet installs the factory in twenty-eight places: e
   }
 });
 
-test("the public reference fleet installs it in the same twenty-eight places, each the plain npm ci and nothing more", () => {
+test("the public reference fleet installs it in the same twenty-nine places, each the plain npm ci and nothing more", () => {
   const { privateFiles, publicFiles } = fleet();
   const plain = stepArrays(publicFiles).flatMap((steps) => steps.filter((step) => isDeepStrictEqual(step, INSTALL_PUBLIC)));
   assert.equal(plain.length, PLACES);
@@ -98,7 +98,6 @@ test("public is private minus the auth in every file: the same files, the same p
   }
   assert.deepEqual(routerOf(publicFiles), withoutAuth(routerOf(privateFiles)));
   assert.equal(publicFiles.get(`${W}/aw.json`), privateFiles.get(`${W}/aw.json`));
-  assert.equal(publicFiles.get(`${W}/sdlc-onboard.md`), privateFiles.get(`${W}/sdlc-onboard.md`), "a workflow with no install site does not change at all");
 });
 
 test("flipping back restores the committed render byte for byte, so the render depends on the data of the manifest and not on how it is written", () => {

@@ -1,3 +1,5 @@
 ## Upkeep strategy: dependency-and-pattern-modernization
 
 Evaluate the package manifest snapshots for library and framework upgrades and pattern migrations (for example 17 -> 18) using the Context7 documentation server.
+
+Before you started, a scan of the target's own manifests and lockfiles wrote the work list for this strategy to `/tmp/gh-aw/agent/sources/changes.md`: what the dependencies declare now compared with the last successful run (`## Manifest diff`), the candidates for an upgrade or a pattern migration that the declarations show (`## Outdated & pattern modernization candidates`), and what the lockfile says about deprecated packages, git and URL dependencies that are not pinned and duplicate major versions (`## Lockfile advisory & hygiene signals`). The scan had no network access, so it cannot tell you which releases exist: decide each item against the documentation, and change nothing that the documentation and the cited sources do not support. An implementation run has no such file: it starts from the drift report, which carries the items of that list.

@@ -17,6 +17,7 @@ import YAML from "yaml";
 import { DEFAULT_MANIFEST_FILE, MANIFEST_ENV, ManifestLocationError, workspaceManifestPath } from "./lib/manifest-location.mjs";
 import { FACTORY_TOKEN_STEP_ID, factoryDirProblem, factoryRelative, factorySlug, factoryWorkspacePath, fillPlaceholders, resolveFactory } from "./lib/factory-block.mjs";
 import { cascadeFallbackStep, driftFallbackStep } from "./lib/failure-fallback.mjs";
+import { STRATEGY_SCANNERS } from "./lib/upkeep-strategies.mjs";
 
 // ---------------------------------------------------------------------------------------
 // Constants
@@ -1332,9 +1333,13 @@ const STRATEGY_GUIDANCE = {
   "content-and-docs-sync":
     "Compare the watched-source snapshots with the target's documentation, labs and presentation content, and keep them in step with what a corroborated source supports.",
   "dependency-and-pattern-modernization":
-    "Evaluate the package manifest snapshots for library and framework upgrades and pattern migrations (for example 17 -> 18) using the Context7 documentation server.",
+    "Evaluate the package manifest snapshots for library and framework upgrades and pattern migrations (for example 17 -> 18) using the Context7 documentation server.\n\n" +
+    "Before you started, a scan of the target's own manifests and lockfiles wrote the work list for this strategy to `/tmp/gh-aw/agent/sources/changes.md`: what the dependencies declare now compared with the last successful run (`## Manifest diff`), the candidates for an upgrade or a pattern migration that the declarations show (`## Outdated & pattern modernization candidates`), and what the lockfile says about deprecated packages, git and URL dependencies that are not pinned and duplicate major versions (`## Lockfile advisory & hygiene signals`). " +
+    "The scan had no network access, so it cannot tell you which releases exist: decide each item against the documentation, and change nothing that the documentation and the cited sources do not support. An implementation run has no such file: it starts from the drift report, which carries the items of that list.",
   "code-quality-and-improvement-scan":
-    "Scan the target's code for quality improvements and produce suggestions; a project may open them as draft pull requests.",
+    "Scan the target's code for quality improvements and produce suggestions; a project may open them as draft pull requests.\n\n" +
+    "Before you started, a read-only scan of the target's code wrote the work list for this strategy to `/tmp/gh-aw/agent/sources/changes.md`: numbered items under `## Test coverage gaps`, `## Static-analysis findings` and `## Lint and maintainability debt`, a bounded number of them, chosen by category priority and then by path. " +
+    "The scan is pattern-based and ran none of the target's code, so every item is a lead: read the code before you act on it, and treat an item that turns out to be no problem as not relevant. Resolve the items that this project's own build and verify commands can check, and list the others in the drift report. An implementation run has no such file: it starts from the drift report, which carries the items of that list.",
 };
 const STRATEGY_FRAGMENT_DIR = "prompts/drift";
 const strategyHeading = (strategy) => `## Upkeep strategy: ${strategy}`;
@@ -1392,6 +1397,8 @@ function driftPreAgentSteps(ctx, project) {
   };
   const checkoutPath = repoName(project.repo);
   const dedupe = dedupeArguments(ctx, project);
+  // the scanner of the project's strategy, when it has one (SPEC-07 AC16): content-and-docs-sync and custom have none, and their step list is what it always was
+  const scanner = STRATEGY_SCANNERS[project.driftAudit.upkeepStrategy];
   const steps = [
     ...factoryAgentInstall(ctx),
     {
@@ -1405,7 +1412,8 @@ function driftPreAgentSteps(ctx, project) {
       },
       run:
         `node ${factoryPath(ctx, "src/drift/prepare-run.mjs")} --out ${AGENT_DIR} --target-repo "$TARGET_REPO_INPUT"` +
-        ` --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN"${stagingArguments(ctx, project)}`,
+        ` --correlation-id "$CORRELATION_ID" --extra-instructions "$EXTRA_INSTRUCTIONS" --dry-run "$DRY_RUN"` +
+        ` --upkeep-strategy ${shArg(project.driftAudit.upkeepStrategy)}${stagingArguments(ctx, project)}`,
     },
     {
       name: "Deduplicate open pull requests",
@@ -1431,6 +1439,16 @@ function driftPreAgentSteps(ctx, project) {
         `node ${factoryPath(ctx, "src/snapshot-watch-sources.mjs")} --out ${AGENT_DIR} --project ${shArg(key)} --checkout ${shArg(checkoutPath)} --previous ${PREVIOUS_INDEX_DIR}` +
         (ctx.manifestPath === DEFAULT_MANIFEST_FILE ? "" : ` --manifest "$GITHUB_WORKSPACE/${ctx.manifestPath}"`),
     },
+    // the work list of the strategy is built from the checkout, and it goes into the two files that the snapshot step just wrote: `sources/changes.md`, which the agent starts with, and
+    // `sources/watch-index.json`, which the next step uploads for the next run to compare with. So it runs after the snapshot and before the upload, a dry run included (its agent needs the list).
+    ...(scanner === undefined
+      ? []
+      : [
+          {
+            name: scanner.step,
+            run: `node ${factoryPath(ctx, scanner.script)} --out ${AGENT_DIR} --checkout ${shArg(checkoutPath)}${scanner.previous ? ` --previous ${PREVIOUS_INDEX_DIR}` : ""}`,
+          },
+        ]),
     {
       // a dry run is not a baseline: what its agent saw was not reviewed, so the next run must see it again (SPEC-02 AC41)
       name: "Upload the watch index",
@@ -1596,6 +1614,25 @@ function implementChangeStep(policy) {
   }[policy];
 }
 
+/**
+ * The first paragraph of `## What changed since the last run`. `changes.md` is the agent's work list under every strategy. Under the two strategies whose work list is built
+ * from the checkout (SPEC-07 AC14-AC16) the scanner of the strategy writes its own sections to the top of that file, and what the snapshot step wrote, the changes of the watched
+ * sources, follows between two markers; under the others the file is the snapshot step's, as it always was.
+ */
+function changesIntroduction(strategy) {
+  const file = `${AGENT_DIR}/sources/changes.md`;
+  const entries = ", each once with the sources that list it, the pages and cited pages whose text changed, with the files of this repository that cite them, and the sources that could not be fetched";
+  const watched = `the changelog, feed and release entries that are new since the last successful run${entries}`;
+  const markers = "`<!-- watched-sources:begin -->` and `<!-- watched-sources:end -->`";
+  if (strategy === "dependency-and-pattern-modernization") {
+    return `Start with \`${file}\`. It begins with the work list of this project's upkeep strategy, which a scan of this repository's own manifests and lockfiles wrote before you started: \`## Manifest diff\` (what the dependencies declare now compared with the watch index of the last successful run, or a line that says this is the first run), \`## Outdated & pattern modernization candidates\` and \`## Lockfile advisory & hygiene signals\`; \`${AGENT_DIR}/sources/dependency-scan.json\` has the same findings in full. The watched sources follow between the markers ${markers}: ${watched}.`;
+  }
+  if (strategy === "code-quality-and-improvement-scan") {
+    return `Start with \`${file}\`. It begins with the work list of this project's upkeep strategy, which a scan of this repository's code wrote before you started: numbered items under \`## Test coverage gaps\`, \`## Static-analysis findings\` and \`## Lint and maintainability debt\`, a bounded number of them, chosen by category priority and then by path; \`${AGENT_DIR}/sources/code-quality-scan.json\` counts every finding, the ones that the list leaves out included. The watched sources follow between the markers ${markers}: ${watched}.`;
+  }
+  return `Start with \`${file}\`. It compares this run's snapshots with the watch index of the last successful run (its first line names that run, or says that there is none and why) and lists the changelog, feed and release entries that are new since then${entries}.`;
+}
+
 function driftBody(ctx, project) {
   const audit = project.driftAudit;
   const policy = changePolicyOf(project);
@@ -1632,9 +1669,7 @@ function driftBody(ctx, project) {
   lines.push("");
   lines.push("## What changed since the last run");
   lines.push("");
-  lines.push(
-    `Start with \`${AGENT_DIR}/sources/changes.md\`. It compares this run's snapshots with the watch index of the last successful run (its first line names that run, or says that there is none and why) and lists the changelog, feed and release entries that are new since then, each once with the sources that list it, the pages and cited pages whose text changed, with the files of this repository that cite them, and the sources that could not be fetched.`,
-  );
+  lines.push(changesIntroduction(audit.upkeepStrategy));
   lines.push("");
   lines.push(
     "When a source's first page lists none of the entries that the baseline knew, the snapshot step has read its older pages until one does, up to a limit; a source that still does not reach the baseline is listed under `## Possible gaps` with the period that neither run saw. Open the older pages of that source for that period yourself, decide those entries as well, and name the gap under `## Limitations` when you cannot.",

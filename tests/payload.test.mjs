@@ -127,7 +127,7 @@ test("tools/update-payload.mjs refuses an argument it does not know, and as a co
 });
 
 test("the committed payload compiles under the real gh-aw in strict mode, with no bot in it", { skip: SKIP_REAL_GH_AW }, (t) => {
-  assertGhAwAtLeast("1.0.1");
+  assertGhAwAtLeast();
   const outcome = compileStrict(t, new Map([[INSTALLED_AS, committed()]]), { actionsLock: ACTIONS_LOCK });
   assert.equal(outcome.results.length, 1, outcome.stderr);
   assert.deepEqual(outcome.results.filter((entry) => entry.valid !== true), []);

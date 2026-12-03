@@ -5,7 +5,7 @@
 // This criterion asserts no detection outcome beyond the job graph (OQ35: continue-on-error defaults to true and its runtime meaning differs for a
 // finding and for a detector failure; nothing here asserts it).
 //
-// The condition: the criterion names `needs.detection.outputs.success == 'true'` [F41]. The gh-aw compiler v1.0.1, which produced the committed locks,
+// The condition: the criterion names `needs.detection.outputs.success == 'true'` [F41]. The gh-aw compiler v1.2.2, which produced the committed locks,
 // writes the same gate as `needs.detection.result == 'success'`. Both mean "detection ran and succeeded", and a failed, skipped or cancelled detection
 // job makes safe_outputs skip, so the test accepts the two spellings and asserts the semantics, which is the job graph.
 import assert from "node:assert/strict";

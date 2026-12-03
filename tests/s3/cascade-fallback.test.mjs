@@ -162,7 +162,7 @@ test("AC13 runtime: a run that the issue already names is not recorded again, so
   assert.equal(failing(world, { job: "escalate_failure", run: 2001 }).status, 0);
   const again = failing(world, { job: "finalize_poll_state", run: 2001 });
   assert.equal(again.status, 0, again.stderr);
-  assert.match(again.stdout, /this run is already recorded in issue #1/);
+  assert.match(again.stdout, new RegExp(`this run is already recorded in issue ${"#"}1`));
   assert.deepEqual(world.calls().map((call) => call.method), ["GET", "POST", "GET"], "no write the second time");
   assert.ok(world.issues()[0].body.includes("| Occurrences | 1 |"));
 

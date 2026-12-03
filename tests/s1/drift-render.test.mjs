@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { renderFleet } from "../../src/reconcile.mjs";
+import { STRATEGY_SCANNERS } from "../../src/lib/upkeep-strategies.mjs";
 import {
   abs,
   customJobsOf,
@@ -282,9 +283,14 @@ test("AC25: the prompt body carries the instructions (inline first, then the fil
   }
 });
 
-/** The five S2 steps that every drift workflow runs before its agent, in order (AC25; SPEC-02 AC3, AC41). */
-function assertS2PreAgentSteps(steps, key, factoryPath = "$GITHUB_WORKSPACE") {
+/**
+ * The five S2 steps that every drift workflow runs before its agent, in order (AC25; SPEC-02 AC3, AC41), and, between the snapshot and the upload of the watch index, the scanner of the
+ * project's upkeep strategy when the strategy has one (SPEC-07 AC16).
+ */
+function assertS2PreAgentSteps(steps, key, factoryPath = "$GITHUB_WORKSPACE", strategy = undefined) {
+  const scanner = STRATEGY_SCANNERS[strategy];
   assert.ok(steps[0].run.startsWith(`node "${factoryPath}/src/drift/prepare-run.mjs"`));
+  assert.ok(steps[0].run.includes(` --upkeep-strategy ${strategy}`) || strategy === undefined, "the run context records the strategy of the project");
   assert.ok(steps[1].run.startsWith(`node "${factoryPath}/src/drift/dedupe-open-prs.mjs"`));
   assert.deepEqual(steps[2], {
     name: "Find the watch index of the previous run",
@@ -293,7 +299,13 @@ function assertS2PreAgentSteps(steps, key, factoryPath = "$GITHUB_WORKSPACE") {
   });
   assert.ok(steps[3].run.startsWith(`node "${factoryPath}/src/snapshot-watch-sources.mjs"`));
   assert.ok(steps[3].run.endsWith(" --previous /tmp/gh-aw/agent/previous"), "the snapshot compares with what the step before it fetched");
-  assert.deepEqual(steps[4], {
+  let upload = 4;
+  if (scanner !== undefined) {
+    assert.equal(steps[4].name, scanner.step, "the scanner of the strategy follows the snapshot");
+    assert.ok(steps[4].run.startsWith(`node "${factoryPath}/${scanner.script}" --out /tmp/gh-aw/agent --checkout `), steps[4].run);
+    upload = 5;
+  }
+  assert.deepEqual(steps[upload], {
     name: "Upload the watch index",
     if: "inputs.dry_run != true",
     uses: "actions/upload-artifact@v4",
@@ -302,16 +314,16 @@ function assertS2PreAgentSteps(steps, key, factoryPath = "$GITHUB_WORKSPACE") {
   assert.equal(steps.filter((step) => String(step.run).includes("snapshot-watch-sources.mjs")).length, 1);
 }
 
-test("AC25: pre-agent-steps holds exactly the five S2 steps in order, with one snapshot step and no per-entry hook", () => {
+test("AC25: pre-agent-steps holds exactly the five S2 steps in order, with one snapshot step and no per-entry hook, and the scanner of the upkeep strategy between the snapshot and the upload", () => {
   const steps = fixtureRender().frontmatter["pre-agent-steps"];
-  assert.equal(steps.length, 5);
-  assertS2PreAgentSteps(steps, "alpha-service");
+  assert.equal(steps.length, 6, "the five S2 steps and the scanner of code-quality-and-improvement-scan");
+  assertS2PreAgentSteps(steps, "alpha-service", "$GITHUB_WORKSPACE", "code-quality-and-improvement-scan");
   for (const key of DRIFT_KEYS) {
     const audit = projectOf(preset, key).driftAudit;
     const pre = generated(key).frontmatter["pre-agent-steps"];
     assert.deepEqual(pre.slice(0, 2), [FACTORY_TOKEN, FACTORY_INSTALL], key);
-    assert.equal(pre.length, 7 + Number(audit.agentSandbox?.installDependencies === true), key);
-    assertS2PreAgentSteps(pre.slice(2), key, FACTORY_PATH);
+    assert.equal(pre.length, 7 + Number(STRATEGY_SCANNERS[audit.upkeepStrategy] !== undefined) + Number(audit.agentSandbox?.installDependencies === true), key);
+    assertS2PreAgentSteps(pre.slice(2), key, FACTORY_PATH, audit.upkeepStrategy);
     const staged = audit.stagedScripts ?? [];
     if (staged.length > 0) assert.ok(pre[2].run.endsWith(` --factory-dir ${FACTORY_DIR} --stage-scripts ${staged.join(",")}`), key);
     else assert.equal(/--factory-dir|--stage-scripts/.test(pre[2].run), false, key);
@@ -333,16 +345,16 @@ function renderSandbox(agentSandbox, renderRequest = request, change = () => und
   }
 }
 
-test("AC25: agentSandbox.installDependencies adds one last pre-agent step, after the five S2 steps, that installs the dependencies of the target without running their scripts; without it there are exactly five", () => {
+test("AC25: agentSandbox.installDependencies adds one last pre-agent step, after the five S2 steps and the scanner of the strategy, that installs the dependencies of the target without running their scripts; without it there are exactly those", () => {
   const plain = renderSandbox(undefined).frontmatter["pre-agent-steps"];
-  assert.equal(plain.length, 5);
+  assert.equal(plain.length, 6, "the five S2 steps and the scanner of the dependency-and-pattern-modernization strategy of the minimal manifest");
   for (const agentSandbox of [{}, { installDependencies: false }, { bashCommands: ["awk"] }]) {
     assert.deepEqual(renderSandbox(agentSandbox).frontmatter["pre-agent-steps"], plain, `${JSON.stringify(agentSandbox)} asks for no step`);
   }
   const steps = renderSandbox({ installDependencies: true }).frontmatter["pre-agent-steps"];
-  assert.equal(steps.length, 6);
-  assert.deepEqual(steps.slice(0, 5), plain, "the five S2 steps are what they were");
-  assert.deepEqual(steps[5], { name: "Install target checkout dependencies for in-sandbox validation", "working-directory": "alpha-service", run: "npm ci --ignore-scripts" });
+  assert.equal(steps.length, 7);
+  assert.deepEqual(steps.slice(0, 6), plain, "the steps before it are what they were");
+  assert.deepEqual(steps[6], { name: "Install target checkout dependencies for in-sandbox validation", "working-directory": "alpha-service", run: "npm ci --ignore-scripts" });
 });
 
 test("AC22: agentSandbox.bashCommands extend the bash allowlist with the words that they name, sorted and once each, and nothing else of the workflow changes", () => {
@@ -374,7 +386,7 @@ test("AC71: an engine that cannot enforce an allowlist keeps the wildcard that t
   assert.equal(codex.frontmatter.engine.id, "codex");
   assert.deepEqual(codex.frontmatter.tools.bash, ["*"]);
   assert.equal("args" in codex.frontmatter.engine, false, "--allow-url is a Copilot flag: another engine gets none, and the firewall alone bounds its shell");
-  assert.equal(codex.frontmatter["pre-agent-steps"].length, 6, "the install step does not depend on the engine");
+  assert.equal(codex.frontmatter["pre-agent-steps"].length, 7, "the install step does not depend on the engine");
 });
 
 test("AC25: the deduplication step names its workflow: the close-older key that its pull requests carry and its upkeepStrategy (SPEC-02 AC10)", () => {
