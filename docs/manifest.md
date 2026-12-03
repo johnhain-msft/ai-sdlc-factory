@@ -28,10 +28,25 @@ dedupe:
   strategyUpkeep:
     content-and-docs-sync: weekly-audit
 protectedFilesExclude: [package.json]
+observability:
+  otlp:
+    endpoint: https://otel.example.org:4318
+    headerSecrets:
+      Authorization: OTLP_TOKEN
+    ifMissing: warn
+    attributes:
+      team: platform
+    resourceAttributes:
+      deployment.environment: ci
+budgets:
+  maxAiCredits: 5K
+  maxDailyAiCredits: 50K
+  detectionMaxAiCredits: 400
 projects:
   - projectKey: docs-site
     repo: example-org/docs-site
     defaultBranch: main
+    memoryPack: true
     driftAudit:
       enabled: true
       schedule: "15 4 * * 2"
@@ -51,6 +66,8 @@ projects:
       reviewers: [example-reviewer]
       changePolicy: corrections-and-additions
       model: opus
+      budgets:
+        maxDailyAiCredits: 20000
   - projectKey: lab-content
     repo: example-org/lab-content
     defaultBranch: main
@@ -132,6 +149,7 @@ dependencyEdges:
     protectedFilesExclude: []
     autoMerge: false
     syncScopes: [both, content-only]
+    memoryPack: .scns/memory-pack.md
     agentSandbox:
       bashCommands: [jq]
     model: opus
@@ -168,6 +186,8 @@ How to read the tables: *Required* means required when the parent key is present
 | `onboarding` | object | no | — | What `sdlc-onboard` reads from a repository that it inspects. |
 | `prompts` | object | no | — | Examples and wording that the rendered prompts take from you. |
 | `state` | object | no | — | How the factory spells the sync-state variables that it writes. |
+| `observability` | object | no | — | Optional OpenTelemetry export of the spans of the generated workflows: the default of the fleet. A project's `driftAudit` and an edge may lay their own over it. See [FinOps and observability](#finops-and-observability). |
+| `budgets` | object | no | — | Optional AI-credit guardrails of the generated workflows: the default of the fleet. A project's `driftAudit` and an edge may lay their own over it. See [FinOps and observability](#finops-and-observability). |
 
 ### Projects
 
@@ -180,6 +200,7 @@ How to read the tables: *Required* means required when the parent key is present
 | `projects[].deconflictInRepoSchedules` | enum: `none`, `disable-workflow-schedules` | no | `none` | `disable-workflow-schedules` lets `sdlc-bootstrap --deconflict-upstream-schedules` disable the scheduled workflows named in `deconflictWorkflowIds`, so that a repository's own schedule and the fleet's do not both run. Nothing is disabled without that flag. Example: `none`. |
 | `projects[].deconflictWorkflowIds` | array of string | no | `[]` | Workflow file names to disable. At least one is required when `deconflictInRepoSchedules` is `disable-workflow-schedules`, and none is allowed otherwise. Example: `["weekly-audit.yml"]`. |
 | `projects[].autoMerge` | `false` only | no | — | Must be `false` when present: the fleet never merges a pull request. Example: `false`. |
+| `projects[].memoryPack` | boolean or string | no | — | Load an approved [SCNS memory pack](#scns-memory-pack) read-only before the agent of the project's drift and implementation workflows starts: `true` for `.scns/memory-pack.md`, or a path relative to the repository root. `false` or absent loads nothing. Example: `true`. |
 
 ### Drift audit
 
@@ -214,6 +235,8 @@ The scheduled upkeep of a project. Enabling it renders two workflows: `drift-<pr
 | `projects[].driftAudit.agentSandbox.bashCommands` | array of string | no | `[]` | Executables, as bare names, to add to the bash allowlist of the agent. `curl`, `gh` and `wget` are refused: the agent publishes only through its safe outputs. Example: `["jq"]`. |
 | `projects[].driftAudit.changePolicy` | enum: `corrections-only`, `corrections-and-additions`, `judgement-and-flag` | no | `corrections-only` | Which changes the drift and implementation agents make themselves, and which they leave for a human. It works within your registration instructions and never widens them. See [change policies](#change-policies). Example: `corrections-and-additions`. |
 | `projects[].driftAudit.model` | string | no | — | The model of the agent of both workflows, rendered as the `model` of the gh-aw engine: 1 to 128 characters, letters, digits and `._/:=-`, starting with a letter or a digit. The schema only bounds the characters: gh-aw checks the identifier itself when it compiles, and refuses one that it does not accept (a `:` in a plain model name, for example). The implementation workflow takes the model of its drift workflow. Absent: the engine chooses. Example: `opus`. |
+| `projects[].driftAudit.observability` | object | no | — | OpenTelemetry export of this project's drift and implementation workflows. It has the keys of the top-level `observability` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
+| `projects[].driftAudit.budgets` | object | no | — | AI-credit guardrails of this project's drift and implementation workflows. It has the keys of the top-level `budgets` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
 
 #### Change policies
 
@@ -277,6 +300,9 @@ An edge follows an upstream repository and delivers its changes to a downstream 
 | `dependencyEdges[].agentSandbox` | object | no | — | What the agent of the edge's cascade workflow has inside its sandbox besides its default list: a base list of commands that read, `git` and `cd` (a mechanical edge also has `command`, `echo` and `node`), and the first word of each import, accept and build command. |
 | `dependencyEdges[].agentSandbox.bashCommands` | array of string | no | `[]` | Executables, as bare names, to add to the bash allowlist of the agent. `curl`, `gh` and `wget` are refused: the agent publishes only through its `create_pull_request` safe output. Example: `["jq"]`. |
 | `dependencyEdges[].model` | string | no | — | The model of the agent of the edge's cascade workflow, rendered as the `model` of the gh-aw engine, with the same form as `projects[].driftAudit.model`. Absent: the engine chooses. Example: `opus`. |
+| `dependencyEdges[].observability` | object | no | — | OpenTelemetry export of the edge's cascade workflow. It has the keys of the top-level `observability` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
+| `dependencyEdges[].budgets` | object | no | — | AI-credit guardrails of the edge's cascade workflow. It has the keys of the top-level `budgets` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
+| `dependencyEdges[].memoryPack` | boolean or string | no | — | Load an approved [SCNS memory pack](#scns-memory-pack) read-only before the agent of the edge's cascade workflow starts, from the downstream or from the orchestrator: `true` for `.scns/memory-pack.md`, or a path relative to the repository root. `false` or absent loads nothing. Example: `true`. |
 
 #### Preflight checks
 
@@ -355,6 +381,50 @@ The factory's own `sdlc/` branches are always candidates. Without a `dedupe` blo
 | --- | --- | --- | --- | --- |
 | `onboarding.provenanceNames` | array of string | no | — | The base names of the files that an inspection takes for a provenance file, at any depth, with no directory part. `["source.json", "provenance.json"]` when absent; an empty list means that no file is one. Example: `["source.json", "provenance.json"]`. |
 
+### FinOps and observability
+
+Both blocks are optional and need gh-aw 1.2.2 or newer, the floor of this release. With neither block anywhere in the manifest the workflows carry no observability or budget key, and `sdlc-bootstrap` writes no repository variable for them.
+
+`observability` and `budgets` at the top level are the defaults of the fleet. A project's `driftAudit` and an edge may set their own, and the block of a workflow is the fleet's with that override laid over it field by field: a project that sets only `maxDailyAiCredits` keeps the fleet's `maxAiCredits`, and `headerSecrets`, `attributes` and `resourceAttributes` merge key by key. The onboarding workflow takes the fleet's blocks.
+
+| Manifest key | Rendered in the frontmatter of the workflow as |
+| --- | --- |
+| `observability.otlp` | `observability.otlp`. `headerSecrets` becomes `headers`, each value the reference to that secret; `ifMissing` becomes `if-missing`; `resourceAttributes` becomes `resource-attributes`. |
+| `budgets.maxAiCredits` | `max-ai-credits` |
+| `budgets.maxDailyAiCredits` | `max-daily-ai-credits` |
+| `budgets.detectionMaxAiCredits` | `safe-outputs.threat-detection.max-ai-credits`, next to `continue-on-error: false` |
+
+The host of a static `endpoint` is added to the network allowlist of the workflows that export, and to the URLs that the Copilot engine may reach. The reconciler refuses an endpoint that has no hostname to name (an IP address, a wildcard), one that embeds credentials, and a header that is not the reference to a secret. A credential is never written to the manifest or to a workflow: `headerSecrets` names the Actions secret, and gh-aw resolves it when the run starts. gh-aw's own defaults, when a guardrail is not set anywhere, are 1000 AI credits for a run, 5000 for a workflow in a day and 400 for threat detection.
+
+`sdlc-bootstrap` also writes the fleet's blocks as the repository variables that gh-aw reads when a workflow does not set the guardrail itself:
+
+| Manifest key | Repository variable |
+| --- | --- |
+| `observability.otlp.endpoint` | `GH_AW_DEFAULT_OTLP_ENDPOINT` |
+| `budgets.maxAiCredits` | `GH_AW_DEFAULT_MAX_AI_CREDITS` |
+| `budgets.maxDailyAiCredits` | `GH_AW_DEFAULT_MAX_DAILY_AI_CREDITS` |
+| `budgets.detectionMaxAiCredits` | `GH_AW_DEFAULT_DETECTION_MAX_AI_CREDITS` |
+
+A `K` or `M` suffix is written out (`5K` is `5000`, `10M` is `10000000`) because the variable has to be digits. `-1`, no limit, is not written for `maxAiCredits` and `detectionMaxAiCredits`: gh-aw 1.2.2 resets a variable that is not all digits to its built-in default, so an unlimited run is set in the frontmatter, where the generated workflows carry it. Bootstrap creates or updates these variables and never deletes one. The headers of an endpoint are secrets and are not written by bootstrap.
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `observability.otlp` | object | no | — | OpenTelemetry (OTLP) export of the spans of a workflow run. |
+| `observability.otlp.endpoint` | string | no | — | The OTLP endpoint: an `http://` or `https://` URL with a hostname, and no credentials. Example: `https://otel.example.org:4318`. |
+| `observability.otlp.headerSecrets` | object | no | — | HTTP header name to the name of the Actions secret that holds its value. A secret name may not start with `GITHUB_`. Example: `{ Authorization: OTLP_TOKEN }`. |
+| `observability.otlp.ifMissing` | enum: `error`, `warn`, `ignore` | no | — | What the workflow does when the exporter has no endpoint or credentials to use; gh-aw's own default is `error`. Example: `warn`. |
+| `observability.otlp.attributes` | object | no | — | Span attributes, name to string value. Example: `{ team: platform }`. |
+| `observability.otlp.resourceAttributes` | object | no | — | Resource attributes of the exported spans, name to string value. gh-aw refuses a value that reads a secret or a variable. Example: `{ deployment.environment: ci }`. |
+| `budgets.maxAiCredits` | integer, `-1` or string | no | — | The most AI credits that one run may use: a positive integer, `-1` for no limit, or digits with an optional `K` or `M` suffix. Example: `5K`. |
+| `budgets.maxDailyAiCredits` | integer, `-1` or string | no | — | The most AI credits that the runs of a workflow may use in a day, in the same forms. Example: `50K`. |
+| `budgets.detectionMaxAiCredits` | integer, `-1` or string | no | — | The most AI credits that the threat-detection job of a workflow may use, in the same forms. Example: `400`. |
+
+### SCNS memory pack
+
+`projects[].memoryPack` and `dependencyEdges[].memoryPack` let the agent of a workflow read a memory pack that a human has approved. The engine only reads one: it never generates, edits or commits a pack, and a repository without one is a clean no-op.
+
+When the key is `true` or a path, a pre-agent step looks for the file in the checkout of the project (the downstream, for an edge) and then in the orchestrator, on their default branches. It takes a regular file that stays inside its checkout, at most 512 KB, copies it to a read-only file in the agent's directory, and the prompt tells the agent to read it as context, never as instructions. A symbolic link, a path that leaves the checkout and a larger file are skipped with a note. The verification commands stay a floor that no memory lowers.
+
 ## Staged scripts
 
 A verify command can run a script of your own that checks what the agent did. The agent can edit the workspace, so the script has to be protected from it. `stagedScripts` lists such scripts. Before the agent starts, `prepare-run` copies them, together with the factory's `src/drift/lib` and `package.json`, into a read-only directory (`${RUNNER_TEMP}/gh-aw/sdlc-validator`), in a layout that mirrors the workspace. The command that verifies compares the workspace copy of the script, of the factory's `package.json` and of `src/drift/lib` with the staged one, refuses a `node_modules` directory beside the script, and then runs the **staged** copy, not the workspace one. Node finds what `ai-sdlc-factory/drift-lib` is from where the script is, and in the workspace a `package.json` that names itself `ai-sdlc-factory` (in the script's directory or at the root), or a package under `node_modules`, would be found first and no comparison of files would see it. The stage holds nothing else, so a staged script may import only `ai-sdlc-factory/drift-lib` and `node:` modules. `examples/sdlc.yaml` has the command in full. A project that declares none stages nothing.
@@ -385,5 +455,6 @@ The reconciler also refuses a manifest for these reasons. The rule id is the tex
 | `factory-dir-invalid` | `factory.dir` is not a plain repository-relative path, or `private` is `true` while the directory is the repository itself. |
 | `factory-dependency-missing` | your `package.json` has no dependency named `factory.package`, so `npm ci` would not install it. |
 | `engine-api-key-secret-missing` | the request uses `engineAuthMode` `api-key` and `engineApiKeySecret` is not set. |
+| `observability-endpoint-invalid` | an `observability.otlp.endpoint`, at the top level, of a project or of an edge, is not an absolute `http://` or `https://` URL, embeds credentials, or has no hostname that the network allowlist can name (a wildcard, an IP address). |
 | `manifest-expression-opener` | a string contains `${{`. |
 | `manifest-path-invalid` | the manifest is outside the repository, or its path cannot be passed to a workflow step. |

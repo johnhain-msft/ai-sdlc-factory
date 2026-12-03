@@ -172,9 +172,9 @@ The renderer and the reconciler that the `sdlc-reconcile` and `sdlc-bootstrap` c
   "appPrivateKeySecret": "APP_PRIVATE_KEY",
   "pollStateVarPrefix": "SDLC_SYNC_STATE_",
   "engineAuthMode": "copilot-requests",
-  "ghAwVersionPin": ">=v1.0.1",
+  "ghAwVersionPin": ">=v1.2.2",
   "securityBaseline": {
-    "minGhAwVersion": "1.0.1",
+    "minGhAwVersion": "1.2.2",
     "grantedAppPermissions": {
       "contents": "write",
       "pull_requests": "write",

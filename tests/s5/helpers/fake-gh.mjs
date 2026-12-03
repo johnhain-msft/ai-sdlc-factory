@@ -4,7 +4,7 @@
 // JSON configuration:
 //
 //   gh aw version | --version   prints "gh aw version v<version>" (or the raw text `versionOutput`) on stdout, or on stderr
-//                               when `versionStream` is "stderr" (gh-aw v0.86.2 prints its version there, v1.0.1 on stdout)
+//                               when `versionStream` is "stderr" (gh-aw v0.86.2 prints its version there, v1.2.2 on stdout)
 //   gh aw validate | doctor     exit code `validateExit` / `doctorExit`
 //   gh aw compile ...           a stub compiler (mode "ok" writes one lock file per workflow source, "error" fails)
 //   gh workflow disable <id> --repo <o/r>   PUT .../actions/workflows/<id>/disable on the fake GitHub (`apiUrl`)
@@ -33,7 +33,7 @@ export function installFakeGh(directory, initial = {}) {
   const logPath = path.join(directory, "gh-log.jsonl");
   const configPath = path.join(directory, "gh-config.json");
   fs.writeFileSync(logPath, "");
-  const config = { version: "1.0.1", validateExit: 0, doctorExit: 0, authToken: "operator-token-fixture", compile: { mode: "ok" }, ...initial, logPath };
+  const config = { version: "1.2.2", validateExit: 0, doctorExit: 0, authToken: "operator-token-fixture", compile: { mode: "ok" }, ...initial, logPath };
   const save = () => fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
   save();
   if (WINDOWS) {

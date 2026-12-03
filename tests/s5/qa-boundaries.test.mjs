@@ -16,7 +16,7 @@ import { fixtureAppKey } from "./helpers/keys.mjs";
 
 const invariant = (condition, message) => assert.equal(condition, true, message);
 const CENTRAL = "example-owner/example-repo";
-const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.0.1\n" : "", stderr: "" });
+const fastGh = async (args) => ({ code: 0, stdout: args[0] === "aw" && args[1] === "version" ? "gh aw version v1.2.2\n" : "", stderr: "" });
 
 test("QA AC7: prerelease identifier precedence is symmetric, numeric and lexicographic", () => {
   const pairs = [

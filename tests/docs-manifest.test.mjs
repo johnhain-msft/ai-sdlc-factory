@@ -33,6 +33,7 @@ function typeWords(node) {
   if (node.enum) return node.enum.map(String);
   if (node.const !== undefined) return [JSON.stringify(node.const)];
   if (node.oneOf) return node.oneOf.flatMap((entry) => typeWords(resolve(entry).node));
+  if (node.anyOf) return node.anyOf.flatMap((entry) => typeWords(resolve(entry).node));
   if (node.type === "array") return ["array", ...typeWords(resolve(node.items ?? {}).node)];
   return [node.type ?? "any"];
 }

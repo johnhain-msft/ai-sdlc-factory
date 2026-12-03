@@ -1,4 +1,4 @@
-// AC6 and AC7: both entry points verify that the local gh-aw is >= 1.0.1 before anything else, by a numeric semantic-version
+// AC6 and AC7: both entry points verify that the local gh-aw is >= 1.2.2 before anything else, by a numeric semantic-version
 // comparison, and the accepted version (without a leading "v") is what S5 later sends as ghAwVersionPin.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,6 +13,8 @@ import { createScenario, runCli } from "./helpers/harness.mjs";
 import { installFakeGh } from "./helpers/fake-gh.mjs";
 
 const REJECTED = [
+  ["1.2.1", "gh aw version v1.2.1"],
+  ["1.0.1, the floor of the releases before 0.3.0", "gh aw version v1.0.1"],
   ["1.0.0", "gh aw version v1.0.0"],
   ["0.86.2", "gh aw version v0.86.2"],
   ["0.85.4", "gh aw version v0.85.4"],
@@ -30,7 +32,7 @@ for (const [label, output] of REJECTED) {
         const run = await runCli(entry, argv, { env: scenario.env(scenario.appCredentials()), cwd: scenario.workspace.dir });
         assert.notEqual(run.code, 0);
         assert.match(run.stderr, /GHSA-8h78-hpm7-29gg/);
-        assert.match(run.stderr, />= 1\.0\.1/);
+        assert.match(run.stderr, />= 1\.2\.2/);
         assert.match(run.stderr, /gh aw upgrade/);
         assert.match(run.stderr, /Detected version: /);
         assert.equal(run.stdout, "");
@@ -90,23 +92,23 @@ test("AC6: the version command is recorded as gh aw version, and gh aw --version
   const scenario = await createScenario();
   try {
     const runner = createGhRunner({ env: scenario.env() });
-    assert.equal(await assertGhAwVersion(runner), "1.0.1");
+    assert.equal(await assertGhAwVersion(runner), "1.2.2");
     assert.deepEqual(scenario.gh.log().map((entry) => entry.args), [["aw", "version"]]);
     scenario.gh.reset();
     // a CLI that rejects the subcommand but reports through the flag
     const calls = [];
     const flagOnly = async (args) => {
       calls.push(args.join(" "));
-      return args.includes("--version") ? { code: 0, stdout: "gh aw version v1.2.0\n", stderr: "" } : { code: 1, stdout: "", stderr: "unknown command" };
+      return args.includes("--version") ? { code: 0, stdout: "gh aw version v1.2.3\n", stderr: "" } : { code: 1, stdout: "", stderr: "unknown command" };
     };
-    assert.equal(await assertGhAwVersion(flagOnly), "1.2.0");
+    assert.equal(await assertGhAwVersion(flagOnly), "1.2.3");
     assert.deepEqual(calls, ["aw version", "aw --version"]);
   } finally {
     await scenario.cleanup();
   }
 });
 
-// gh-aw v0.86.2 prints "gh aw version v0.86.2" on stderr and nothing on stdout; v1.0.1 prints it on stdout. The gate reads both streams, stdout first, so a gh-aw
+// gh-aw v0.86.2 prints "gh aw version v0.86.2" on stderr and nothing on stdout; v1.2.2 prints it on stdout. The gate reads both streams, stdout first, so a gh-aw
 // that is too old is refused BY NAME instead of as "unreadable", and one that is new enough is not refused for the stream it prints on.
 const printing = (stdout, stderr, code = 0) => async () => ({ code, stdout, stderr });
 
@@ -121,12 +123,12 @@ test("AC6: a gh-aw that prints its version on stderr and is too old is refused b
 });
 
 test("AC6: a gh-aw that prints a version that is new enough on stderr passes, and that version is the pin", async () => {
-  assert.equal(await assertGhAwVersion(printing("", "gh aw version v1.0.2\n")), "1.0.2");
+  assert.equal(await assertGhAwVersion(printing("", "gh aw version v1.2.3\n")), "1.2.3");
 });
 
 test("AC6: stdout is read first: a version on stdout is not replaced by a version-like text on stderr", async () => {
-  assert.equal(await assertGhAwVersion(printing("gh aw version v1.0.1\n", "warning: built with go1.0.0\n")), "1.0.1");
-  await assert.rejects(assertGhAwVersion(printing("gh aw version v0.86.2\n", "gh aw version v1.0.1\n")), /Detected version: 0\.86\.2\. /);
+  assert.equal(await assertGhAwVersion(printing("gh aw version v1.2.2\n", "warning: built with go1.0.0\n")), "1.2.2");
+  await assert.rejects(assertGhAwVersion(printing("gh aw version v0.86.2\n", "gh aw version v1.2.2\n")), /Detected version: 0\.86\.2\. /);
 });
 
 test("AC6: a command that failed is not trusted, whatever its stderr says: the next command is tried, and no version at all is unreadable", async () => {
@@ -157,12 +159,12 @@ for (const entry of ["bootstrap", "onboard"]) {
   });
 }
 
-test("AC7: a gh-aw that prints v1.0.2 on stderr passes the gate of bootstrap, and the pin that is sent is 1.0.2", async () => {
-  const scenario = await createScenario({ gh: { version: "1.0.2", versionStream: "stderr" } });
+test("AC7: a gh-aw that prints v1.2.3 on stderr passes the gate of bootstrap, and the pin that is sent is 1.2.3", async () => {
+  const scenario = await createScenario({ gh: { version: "1.2.3", versionStream: "stderr" } });
   try {
     const run = await scenario.bootstrap([], { env: scenario.env(scenario.appCredentials()) });
     assert.equal(run.code, 0, run.stderr);
-    assert.equal(scenario.reconcile.calls[0].request.ghAwVersionPin, "1.0.2");
+    assert.equal(scenario.reconcile.calls[0].request.ghAwVersionPin, "1.2.3");
   } finally {
     await scenario.cleanup();
   }
@@ -171,21 +173,26 @@ test("AC7: a gh-aw that prints v1.0.2 on stderr passes the gate of bootstrap, an
 const CASES = [
   ["1.0.0", false],
   ["v1.0.0", false],
+  ["1.0.1", false],
+  ["v1.0.1", false],
+  ["1.2.1", false],
+  ["v1.2.1", false],
   ["0.86.2", false],
   ["0.85.4", false],
-  ["1.0.1-rc.1", false],
-  ["v1.0.1-rc.1", false],
-  ["1.0.1", true],
-  ["v1.0.1", true],
-  ["1.0.2", true],
-  ["v1.0.2", true],
-  ["1.0.10", true],
-  ["1.1.0", true],
+  ["1.2.2-rc.1", false],
+  ["v1.2.2-rc.1", false],
+  ["1.2.2", true],
+  ["v1.2.2", true],
+  ["1.2.3", true],
+  ["v1.2.3", true],
+  ["1.2.10", true],
+  ["1.3.0", true],
   ["2.0.0", true],
   ["10.0.0", true],
   ["", false],
   ["not-a-version", false],
-  ["gh aw version v1.0.1", true],
+  ["gh aw version v1.2.2", true],
+  ["gh aw version v1.0.1", false],
   ["gh aw version v0.86.2", false],
 ];
 
@@ -207,16 +214,16 @@ test("AC7: the comparison is numeric, ignores a leading v and orders a pre-relea
   assert.equal(compareVersions(v("1.0.1+build.5"), v("1.0.1")), 0, "build metadata is ignored");
 });
 
-test("AC7: a passing v1.0.2 yields ghAwVersionPin 1.0.2, in the request builder and in the request each entry point sends", async () => {
+test("AC7: a passing v1.2.3 yields ghAwVersionPin 1.2.3, in the request builder and in the request each entry point sends", async () => {
   assert.equal(
-    buildReconcileRequest({ manifestPath: "sdlc.yaml", appSlug: "x", engineAuthMode: "copilot-requests", ghAwVersionPin: "1.0.2" }).ghAwVersionPin,
-    "1.0.2",
+    buildReconcileRequest({ manifestPath: "sdlc.yaml", appSlug: "x", engineAuthMode: "copilot-requests", ghAwVersionPin: "1.2.3" }).ghAwVersionPin,
+    "1.2.3",
   );
-  const scenario = await createScenario({ gh: { version: "1.0.2", versionOutput: "gh aw version v1.0.2" } });
+  const scenario = await createScenario({ gh: { version: "1.2.3", versionOutput: "gh aw version v1.2.3" } });
   try {
     const run = await scenario.bootstrap([], { env: scenario.env(scenario.appCredentials()) });
     assert.equal(run.code, 0, run.stderr);
-    assert.equal(scenario.reconcile.calls[0].request.ghAwVersionPin, "1.0.2");
+    assert.equal(scenario.reconcile.calls[0].request.ghAwVersionPin, "1.2.3");
   } finally {
     await scenario.cleanup();
   }
@@ -238,7 +245,7 @@ test("AC6: GH_AW_BIN replaces gh for the version check and still fails closed fo
 test("AC6: a GH_AW_BIN named gh-aw is the extension binary itself and receives the subcommand without the leading aw", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sdlc-s5-awbin-"));
   try {
-    const stand = installFakeGh(directory, { version: "1.0.1" });
+    const stand = installFakeGh(directory, { version: "1.2.2" });
     const launcher = path.join(stand.directory, process.platform === "win32" ? "gh.cmd" : "gh");
     const direct = path.join(stand.directory, process.platform === "win32" ? "gh-aw.cmd" : "gh-aw");
     fs.copyFileSync(launcher, direct);
@@ -255,7 +262,7 @@ test("AC6: a GH_AW_BIN named gh-aw is the extension binary itself and receives t
   }
 });
 
-// SDLC_GH_AW_DATA_HOME names the directory of an isolated gh-aw installation, for a machine whose globally installed gh aw is older than 1.0.1. It becomes the XDG_DATA_HOME of a gh
+// SDLC_GH_AW_DATA_HOME names the directory of an isolated gh-aw installation, for a machine whose globally installed gh aw is older than 1.2.2. It becomes the XDG_DATA_HOME of a gh
 // invocation only when XDG_DATA_HOME is unset and that directory exists; no directory is built in. Two functions apply the rule, because src/reconcile.mjs is self-contained
 // (SPEC-01 AC59) and cannot import bin/lib/gh-runner.mjs, so one table of cases drives both and the two copies cannot drift apart.
 const DATA_HOME_RULE = [

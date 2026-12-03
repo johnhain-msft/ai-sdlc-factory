@@ -110,6 +110,8 @@ test("AC8: values outside an enum, wrong types and wrong literals are rejected",
     return request;
   };
   cases["minGhAwVersion 1.0.0"] = baseline({ minGhAwVersion: "1.0.0" });
+  cases["minGhAwVersion 1.0.1, the floor of the releases before 0.3.0"] = baseline({ minGhAwVersion: "1.0.1" });
+  cases["minGhAwVersion 1.2.3"] = baseline({ minGhAwVersion: "1.2.3" });
   cases["requireStrictMode false"] = baseline({ requireStrictMode: false });
   cases["requireThreatDetection false"] = baseline({ requireThreatDetection: false });
   cases["forbidAutoMerge false"] = baseline({ forbidAutoMerge: false });
@@ -216,11 +218,11 @@ test("AC10: a stateVariable that is not pollStateVarPrefix plus upstreamSlug is 
   }
 });
 
-test("AC10: ghAwVersionPin below securityBaseline.minGhAwVersion is rejected; 1.0.1, v1.0.1 and >=v1.0.1 are accepted", async () => {
-  for (const bad of ["0.85.3", ">=v0.9.0", "v1.0.0", ">=1.0.0", "latest", "1.0", ""]) {
+test("AC10: ghAwVersionPin below securityBaseline.minGhAwVersion (1.2.2) is rejected; 1.2.2, v1.2.2 and >=v1.2.2 are accepted", async () => {
+  for (const bad of ["0.85.3", ">=v0.9.0", "v1.0.0", ">=1.0.0", "1.0.1", "v1.2.1", ">=1.2.1", "latest", "1.0", ""]) {
     await expectRequestError(withRequest({ ghAwVersionPin: bad }), `ghAwVersionPin ${JSON.stringify(bad)}`);
   }
-  for (const good of ["1.0.1", "v1.0.1", ">=v1.0.1", ">=1.0.1", "1.2.0", "v2.0.0"]) {
+  for (const good of ["1.2.2", "v1.2.2", ">=v1.2.2", ">=1.2.2", "1.3.0", "v2.0.0"]) {
     const workspace = createWorkspace();
     try {
       const result = await workspace.reconcile(withRequest({ ghAwVersionPin: good }));

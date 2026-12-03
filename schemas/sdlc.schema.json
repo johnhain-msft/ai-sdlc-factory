@@ -76,9 +76,85 @@
           "default": "preserve"
         }
       }
-    }
+    },
+    "observability": { "$ref": "#/definitions/observability" },
+    "budgets": { "$ref": "#/definitions/budgets" }
   },
   "definitions": {
+    "observability": {
+      "description": "Optional: observability of the generated workflows. At the top of the manifest it is the default of the fleet; in a project's driftAudit or on an edge it is laid over the fleet's field by field (a block that sets one field drops none of the others). Absent everywhere, no workflow renders an observability key.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "otlp": { "$ref": "#/definitions/otlp" }
+      }
+    },
+    "otlp": {
+      "description": "OpenTelemetry (OTLP) export of the spans of a workflow run, rendered as the observability.otlp block of the workflow's frontmatter (gh-aw 1.2.2 or newer). A credential is never written here: headerSecrets maps an HTTP header name to the name of a GitHub Actions secret, and the workflow references that secret by name.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "description": "The OTLP endpoint, an http:// or https:// URL. Its host is added to the network allowlist of the workflows that carry it.",
+          "type": "string",
+          "pattern": "^https?://\\S+$"
+        },
+        "headerSecrets": {
+          "description": "HTTP header name to the name of the GitHub Actions secret that holds its value (for example Authorization to OTLP_TOKEN). The secret is referenced by name in the frontmatter and never written; a name that starts with GITHUB_ is not a secret that a workflow can read.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$" },
+          "additionalProperties": { "type": "string", "pattern": "^(?!GITHUB_)[A-Za-z_][A-Za-z0-9_]{0,99}$" }
+        },
+        "ifMissing": {
+          "description": "What the workflow does when the exporter has no endpoint or credentials to use: error, warn or ignore.",
+          "enum": ["error", "warn", "ignore"]
+        },
+        "attributes": {
+          "description": "Span attributes, name to value.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "resourceAttributes": {
+          "description": "Resource attributes of the exported spans, name to value.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "budgets": {
+      "description": "Optional: AI-credit guardrails of the generated workflows, rendered as max-ai-credits, max-daily-ai-credits and safe-outputs.threat-detection.max-ai-credits (gh-aw 1.2.2 or newer). At the top of the manifest they are the default of the fleet; in a project's driftAudit or on an edge they are laid over the fleet's field by field. A field that is not set leaves that guardrail to the repository variable of gh-aw (see sdlc-bootstrap) and its own default.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxAiCredits": {
+          "description": "The most AI credits that one run of a workflow may use.",
+          "$ref": "#/definitions/aiCreditLimit"
+        },
+        "maxDailyAiCredits": {
+          "description": "The most AI credits that the runs of a workflow may use in a day.",
+          "$ref": "#/definitions/aiCreditLimit"
+        },
+        "detectionMaxAiCredits": {
+          "description": "The most AI credits that the threat-detection job of a workflow may use.",
+          "$ref": "#/definitions/aiCreditLimit"
+        }
+      }
+    },
+    "aiCreditLimit": {
+      "description": "A number of AI credits: a positive integer, -1 (no limit), or a string of digits with an optional K or M suffix (5K is 5000, 10M is 10000000).",
+      "anyOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "integer", "const": -1 },
+        { "type": "string", "pattern": "^(-1|[1-9][0-9]*([kKmM])?)$" }
+      ]
+    },
+    "memoryPack": {
+      "description": "Whether, and from where, an approved SCNS memory pack is loaded read-only before the agent starts: true loads .scns/memory-pack.md, false (or absent) loads nothing, and a relative path loads that file. The file is looked for in the checkout of the project (the downstream, for an edge) and then in the orchestrator, on their default branches.",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "string", "minLength": 1, "maxLength": 240, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\\\u0000-\\u001f\\u007f-\\u009f]+$" }
+      ]
+    },
     "dedupe": {
       "description": "Optional: how the dedupe step of the drift and implementation workflows tells the pull requests of the target's own scheduled workflows apart from a duplicate of the one that it guards. At the top of the manifest it is the convention of the fleet; in a project's driftAudit it replaces the fleet's for that project (it is not merged). The engine's own sdlc/ branches are always candidates. Absent, no other pull request is a candidate and every match is a possible duplicate.",
       "type": "object",
@@ -219,7 +295,8 @@
           "default": [],
           "items": { "type": "string", "minLength": 1 }
         },
-        "autoMerge": { "const": false }
+        "autoMerge": { "const": false },
+        "memoryPack": { "$ref": "#/definitions/memoryPack" }
       },
       "if": {
         "required": ["deconflictInRepoSchedules"],
@@ -338,7 +415,9 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:=-]*$"
-        }
+        },
+        "observability": { "$ref": "#/definitions/observability" },
+        "budgets": { "$ref": "#/definitions/budgets" }
       }
     },
     "edge": {
@@ -486,7 +565,10 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:=-]*$"
-        }
+        },
+        "observability": { "$ref": "#/definitions/observability" },
+        "budgets": { "$ref": "#/definitions/budgets" },
+        "memoryPack": { "$ref": "#/definitions/memoryPack" }
       },
       "if": {
         "required": ["pythonVersion"],
