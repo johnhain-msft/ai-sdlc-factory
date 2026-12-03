@@ -91,6 +91,9 @@ function assertDetectedFactsHaveNoCredentials(inspection) {
       inspection.workflows.filter((workflow) => workflow.scheduled).map((workflow) => workflow.path),
       inspection.provenanceFiles.map((file) => [file.path, file.pointer]),
       inspection.warnings,
+      // AC50: what a module marker holds (its commands, its paths, its instructions, its URLs) reaches sdlc.yaml and the instructions file, so a marker that holds a credential
+      // is refused here, as soon as it is read.
+      inspection.modulePreset ?? null,
     ],
     "a name or a path detected in the inspected repository",
   );
@@ -130,6 +133,7 @@ async function onboard(argv, ctx) {
   const { inspection: upstream } = await inspectTarget({ target, api, ctx, provenanceNames });
   assertDetectedFactsHaveNoCredentials(upstream);
   for (const warning of upstream.warnings) logger.warn(`${upstream.repo}: ${warning}`);
+  if (upstream.modulePreset !== undefined) logger.info(`${upstream.repo} ships a module marker (moduleType ${upstream.modulePreset.moduleType}): its presets are applied where no flag overrides them`);
   let downstream = null;
   if (options.downstream !== undefined) {
     ({ inspection: downstream } = await inspectTarget({ target: { kind: "remote", slug: options.downstream }, api, ctx, provenanceNames }));
@@ -137,6 +141,7 @@ async function onboard(argv, ctx) {
     assertDownstreamOwner(downstream.repo, central, options.downstream);
     assertDetectedFactsHaveNoCredentials(downstream);
     for (const warning of downstream.warnings) logger.warn(`${downstream.repo}: ${warning}`);
+    if (downstream.modulePreset !== undefined) logger.info(`${downstream.repo} ships a module marker (moduleType ${downstream.modulePreset.moduleType}): its presets are applied where no flag overrides them`);
   }
 
   // AC46-AC49: the entries.
@@ -163,6 +168,7 @@ async function onboard(argv, ctx) {
     schedule: options.schedule,
     instructions: operator?.literal ?? "",
     instructionsFile: instructionsRelative,
+    explicit: options.explicit,
   });
   const explicitProject = new Set();
   if (options.explicit.has("strategy")) explicitProject.add("driftAudit.upkeepStrategy");
