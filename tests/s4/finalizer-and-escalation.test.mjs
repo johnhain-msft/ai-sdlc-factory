@@ -24,8 +24,8 @@ test("AC51: finalize_poll_state checks out the package manifests, installs the f
     assert.equal(job.if, "success() && inputs.dry_run != 'true'", spec.id);
     assert.deepEqual(job.needs, ["agent", "detection", "safe_outputs"]);
     assert.equal("concurrency" in job, false);
-    const [mint, checkout, factoryMint, install, download, exportStep, update] = job.steps;
-    assert.equal(job.steps.length, 7, spec.id);
+    const [mint, checkout, factoryMint, install, download, exportStep, update, fallback] = job.steps;
+    assert.equal(job.steps.length, 8, spec.id);
     assert.equal(mint.id, "app_token");
     assert.equal(mint.with["permission-actions-variables"], "write");
     assert.deepEqual(checkout, { uses: "actions/checkout@v4", with: { token: TOKEN_EXPRESSION, "sparse-checkout": "/package.json\n/package-lock.json\n/sdlc.yaml", "sparse-checkout-cone-mode": false, "persist-credentials": false } });
@@ -58,7 +58,9 @@ test("AC51: finalize_poll_state checks out the package manifests, installs the f
     });
     assert.ok(update.run.startsWith(`node "$GITHUB_WORKSPACE/${FACTORY}/src/update-poll-state.mjs" --slug "$REPO_SLUG" --branch "$BRANCH_NAME" --provenance-file "$PROVENANCE_FILE" --base-sha "$BASE_SHA" --head-sha "$AGENT_HEAD_SHA" --target-sha "$UPSTREAM_SHA" --etag "$UPSTREAM_ETAG"`), spec.id);
     assert.equal(update.run.includes("--record-failure"), false, `${spec.id}: finalize_poll_state records no failure (AC54)`);
-    assert.equal(job.steps.some((step) => step.if === "failure()"), false, `${spec.id}: no step guarded by failure()`);
+    assert.deepEqual(job.steps.filter((step) => String(step.if ?? "").includes("failure()")), [fallback], `${spec.id}: the zero-install fallback, which ends the job, is the only step guarded by failure() (SPEC-07 AC13)`);
+    assert.equal(fallback.name, "Record cascade failure (zero-install fallback)");
+    assert.equal(fallback.if, "failure() && inputs.dry_run != 'true'");
   }
   assert.equal(updateStepOf(customJobs(AI[0]).finalize_poll_state).env.PROVENANCE_FILE, edgeOf(AI[0]).provenanceFile);
 });
@@ -211,9 +213,10 @@ test("AC54: the escalation job runs only on failure, outside finalize_poll_state
     assert.equal(job.if, "failure() && inputs.dry_run != 'true'", spec.id);
     assert.deepEqual(job.needs, ["agent", "detection", "safe_outputs"], `${spec.id}: it does not list finalize_poll_state`);
     assert.equal(job["detection-gate"], "status-only", spec.id);
-    assert.equal(job.steps.length, 5);
+    assert.equal(job.steps.length, 6);
     const step = updateStepOf(job);
     assert.equal(step.if, "inputs.dry_run != 'true'");
+    assert.equal(job.steps[5].name, "Record cascade failure (zero-install fallback)", "the fallback ends the job");
     assert.equal(step.run, `node "$GITHUB_WORKSPACE/${FACTORY}/src/update-poll-state.mjs" --record-failure --slug "$REPO_SLUG" --target-sha "$UPSTREAM_SHA" --workflow-id ${spec.id}`);
     assert.equal(step.env.GH_TOKEN, TOKEN_EXPRESSION);
     assert.equal(step.env.ISSUES_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
@@ -225,7 +228,8 @@ test("AC54: the escalation job runs only on failure, outside finalize_poll_state
 test("AC51: the finalizer step reads the three values of the dispatch (upstream_sha, upstream_etag, correlation_id) and never recomputes the revisions from main", () => {
   for (const spec of AI) {
     const job = customJobs(spec).finalize_poll_state;
-    const text = JSON.stringify(job);
+    // the steps that run on success: the zero-install fallback at the end of the job runs only after a failure, and writes only the failure issue (SPEC-07 AC13)
+    const text = JSON.stringify({ ...job, steps: job.steps.filter((step) => !String(step.name ?? "").endsWith("(zero-install fallback)")) });
     assert.equal(text.includes("git "), false, `${spec.id}: the finalizer runs no git command`);
     assert.equal(/gh api|curl|fetch\(/.test(text), false, spec.id);
     assert.ok(text.includes("cascade-shas.json"), spec.id);

@@ -99,7 +99,7 @@ test("AC35: every drift workflow has two custom jobs, escalate_failure, with its
   }
 });
 
-test("AC36: finalize_poll_state is app_token, checkout, factory token, install, artifact download, the SHA export and the update step", () => {
+test("AC36: finalize_poll_state is app_token, checkout, factory token, install, artifact download, the SHA export, the update step and the zero-install fallback", () => {
   for (const id of CASCADE) {
     const job = jobs(id).finalize_poll_state;
     const { steps } = job;
@@ -108,7 +108,8 @@ test("AC36: finalize_poll_state is app_token, checkout, factory token, install, 
     assert.ok(steps[5].run.includes("BASE_SHA") && steps[5].run.includes("AGENT_HEAD_SHA") && steps[5].run.includes('>> "$GITHUB_ENV"'), `${id}: appends both revisions to GITHUB_ENV`);
     assert.ok(steps[5].run.includes("/tmp/gh-aw/cascade-shas.json"));
     assert.equal(steps.indexOf(updateStep(job)), 6, `${id}: the script step follows the export`);
-    assert.equal(steps.length, 7);
+    assert.equal(steps.length, 8);
+    assert.equal(steps[7].name, "Record cascade failure (zero-install fallback)", `${id}: the fallback ends the job (SPEC-07 AC13)`);
   }
 });
 
@@ -154,9 +155,10 @@ test("AC36: escalate_failure passes --record-failure, the slug, --target-sha and
     const edge = edgeOfWorkflow(id);
     const job = jobs(id).escalate_failure;
     const { steps } = job;
-    assert.equal(steps.length, 5, id);
+    assert.equal(steps.length, 6, id);
     const step = updateStep(job);
     assert.equal(step, steps[4], `${id}: the script step follows app_token, checkout, factory token and install`);
+    assert.equal(steps[5].name, "Record cascade failure (zero-install fallback)", `${id}: the fallback ends the job (SPEC-07 AC13)`);
     assert.equal(step.if, "inputs.dry_run != 'true'");
     assert.equal(step.env.GH_TOKEN, TOKEN);
     assert.equal(step.env.ISSUES_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
@@ -194,11 +196,21 @@ test("AC38: no generated workflow writes a variable, secret or state: the AC38 w
   const files = [...generated.files].filter(([name]) => name.endsWith(".md") || name.endsWith(".yml")).map(([name, text]) => [name, text]);
   for (const name of listFiles(PRESET_ROOT, W).filter((file) => /cascade-.*\.md$|cascade-router\.yml$/.test(file))) files.push([name, readText(abs(name))]);
   assert.ok(files.length >= 8);
+  // The one write that a workflow may make with `gh api` is the failure issue of its zero-install fallback (SPEC-07 AC12, AC13): a POST or a PATCH of an issue of the workflow's own
+  // repository. Taking those out first leaves the scan to every other `gh api` call, which still may not be a write.
+  const ISSUE_WRITE = /gh api -X (?:PATCH|POST) "repos\/\$\{GITHUB_REPOSITORY\}\/issues[^"]*"/g;
+  let issueWrites = 0;
   for (const [name, text] of files) {
     assert.equal(/gh variable|gh secret/.test(text), false, `${name}: gh variable / gh secret`);
     if (/cascade-/.test(name)) assert.equal(/actions\/variables/.test(text), false, `${name}: actions/variables`);
-    assert.equal(/gh api[^\n]*(-X|--method)\s+(PATCH|POST|PUT|DELETE)/i.test(text), false, `${name}: a non-GET gh api call`);
+    const writes = text.match(ISSUE_WRITE) ?? [];
+    issueWrites += writes.length;
+    if (/cascade-.*\.md$/.test(name)) assert.equal(writes.length, 4, `${name}: two issue writes (the update and the creation) in each of the two custom jobs, and none elsewhere`);
+    if (/\/(?:drift|implement)-.*\.md$/.test(name)) assert.equal(writes.length, 2, `${name}: the update and the creation of the issue of the escalation fallback, and nothing else`);
+    if (/sdlc-onboard\.md$|cascade-router\.yml$/.test(name)) assert.equal(writes.length, 0, `${name}: no issue write`);
+    assert.equal(/gh api[^\n]*(-X|--method)\s+(PATCH|POST|PUT|DELETE)/i.test(text.replace(ISSUE_WRITE, "")), false, `${name}: a non-GET gh api call`);
   }
+  assert.ok(issueWrites > 0, "the scan did find the writes of the fallbacks");
 });
 
 test("AC49: the three AI workflows invoke update-poll-state.mjs in both jobs, with GH_TOKEN and ISSUES_TOKEN", () => {

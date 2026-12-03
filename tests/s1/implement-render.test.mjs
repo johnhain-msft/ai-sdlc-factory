@@ -125,8 +125,12 @@ function assertImplementContract(key) {
   assert.deepEqual(Object.keys(customJobsOf(frontmatter.jobs)), ["escalate_failure"]);
   const escalation = frontmatter.jobs.escalate_failure;
   assert.deepEqual(without(escalation, "steps"), without(driftFrontmatter.jobs.escalate_failure, "steps"));
-  assert.equal(escalation.steps.at(-1).env.WORKFLOW_ID, `implement-${key}`, "a failure issue names this workflow");
-  assert.deepEqual(escalation.steps.slice(0, -1), driftFrontmatter.jobs.escalate_failure.steps.slice(0, -1));
+  // the last two steps are the escalation script and its zero-install fallback (SPEC-07 AC12): each names this workflow, and is otherwise the drift workflow's step
+  const tail = escalation.steps.slice(-2);
+  for (const step of tail) assert.equal(step.env.WORKFLOW_ID, `implement-${key}`, "a failure issue names this workflow");
+  assert.deepEqual(escalation.steps.slice(0, -2), driftFrontmatter.jobs.escalate_failure.steps.slice(0, -2));
+  const asDrift = (step) => ({ ...step, env: { ...step.env, WORKFLOW_ID: `drift-${key}` } });
+  assert.deepEqual(tail.map(asDrift), driftFrontmatter.jobs.escalate_failure.steps.slice(-2));
 }
 
 test("AC72: every implementation workflow has the shape of SPEC-02 AC45, taken from the drift workflow of its project", () => {

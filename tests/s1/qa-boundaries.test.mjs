@@ -51,6 +51,8 @@ test("AC10 QA: prerelease versions below the security floor and empty manifest p
   const bad = [
     { ghAwVersionPin: "1.0.1-rc.1" },
     { ghAwVersionPin: ">=v1.0.1-alpha" },
+    { ghAwVersionPin: "1.2.2-rc.1" },
+    { ghAwVersionPin: ">=v1.2.2-alpha.1" },
     { manifestPath: "" },
     { manifestPath: " \t " },
   ];
@@ -59,8 +61,10 @@ test("AC10 QA: prerelease versions below the security floor and empty manifest p
     assert.equal(result.ok, false, JSON.stringify(patch));
     assert.equal(result.result.validationResults[0].file, "BootstrapReconcileRequest");
   }
-  const newer = renderFleet({ ...referenceRequest(), ghAwVersionPin: "1.0.2-rc.1" }, { cwd: work.dir });
+  const newer = renderFleet({ ...referenceRequest(), ghAwVersionPin: "1.2.3-rc.1" }, { cwd: work.dir });
   assert.equal(newer.ok, true, "a prerelease whose numeric core is above the floor is allowed");
+  const atFloor = renderFleet({ ...referenceRequest(), ghAwVersionPin: "1.2.2" }, { cwd: work.dir });
+  assert.equal(atFloor.ok, true, "the floor itself is allowed");
 });
 
 test("AC15/AC18 QA: duplicate YAML mappings and a bounded excessive-alias document fail before emission", async (t) => {

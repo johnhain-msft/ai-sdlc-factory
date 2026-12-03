@@ -88,7 +88,9 @@ test("no factory block: every script runs from $GITHUB_WORKSPACE/src, the custom
   assert.deepEqual(router.jobs.route.steps.slice(0, 2), [{ uses: "actions/checkout@v4", with: { "persist-credentials": false } }, INSTALL_PUBLIC]);
   assert.match(files.get(".github/workflows/drift-docs-site.md"), /node "\$GITHUB_WORKSPACE\/src\/drift\/prepare-run\.mjs"/);
   assert.match(files.get(".github/workflows/cascade-router.yml"), /node "\$GITHUB_WORKSPACE\/src\/route-upstream\.mjs"/);
-  assert.match(bodyOf(files.get(".github/workflows/sdlc-onboard.md")), /Run `node bin\/sdlc-onboard\.mjs --repo/);
+  const onboard = files.get(".github/workflows/sdlc-onboard.md");
+  assert.match(bodyOf(onboard), /already run the onboarding command on the runner[^\n]*`node bin\/sdlc-onboard\.mjs --repo <repo>`/);
+  assert.match(named(frontmatterOf(onboard)["pre-agent-steps"], "Record the onboarding inputs").run, /\nnode bin\/sdlc-onboard\.mjs "\$\{args\[@\]\}"$/, "the step that runs the command runs it from the workspace");
 });
 
 test("an explicit dir of . is the same render as no block at all", (t) => {
@@ -135,9 +137,11 @@ test("another dir moves every script there, and a dir under the workspace needs 
   for (const [file, text] of files) assert.equal(normalized.files.get(file), text, `${file}: ./vendor//factory/ is vendor/factory`);
 });
 
-test("the onboarding prompt names the onboarding command inside the factory directory", (t) => {
+test("the onboarding prompt and the step that runs the onboarding command name the command inside the factory directory", (t) => {
   const { files } = render(t, { mutate: withFactory(FACTORY) });
-  assert.match(bodyOf(files.get(".github/workflows/sdlc-onboard.md")), /Run `node node_modules\/ai-sdlc-factory\/bin\/sdlc-onboard\.mjs --repo <repo>`/);
+  const onboard = files.get(".github/workflows/sdlc-onboard.md");
+  assert.match(bodyOf(onboard), /already run the onboarding command on the runner[^\n]*`node node_modules\/ai-sdlc-factory\/bin\/sdlc-onboard\.mjs --repo <repo>`/);
+  assert.match(named(frontmatterOf(onboard)["pre-agent-steps"], "Record the onboarding inputs").run, /\nnode node_modules\/ai-sdlc-factory\/bin\/sdlc-onboard\.mjs "\$\{args\[@\]\}"$/);
 });
 
 // ---- the sparse checkouts and the install block ------------------------------------------------------------------------------------------------
@@ -165,7 +169,7 @@ test("private: every factory token follows the declared source owner and reposit
   const { files } = render(t, { mutate: withFactory({ ...FACTORY, source: "github:another-org/factory-engine" }) });
   const steps = [...workflowsOf(files).flatMap(({ fm }) => stepsOf(fm)), ...routerSteps(routerOf(files))];
   const tokens = steps.filter(({ step }) => step.id === "factory_token");
-  assert.equal(tokens.length, 14);
+  assert.equal(tokens.length, 15, "14 in the drift, implementation and cascade workflows and the router, and one in the onboarding workflow");
   for (const { where, step } of tokens) {
     assert.equal(step.with.owner, "another-org", where);
     assert.equal(step.with.repositories, "factory-engine", where);
@@ -180,11 +184,11 @@ test("private: the sparse checkout names the manifest where the request puts it"
   assert.equal(drift.jobs.escalate_failure.steps[0].with["sparse-checkout"], "/package.json\n/package-lock.json\n/config/fleet.yaml");
 });
 
-test("private: the agent jobs that run an engine script install it first, and the mechanical cascade, which runs none, does not", (t) => {
+test("private: the agent jobs that run an engine script install it first (the onboarding workflow runs one too), and the mechanical cascade, which runs none, does not", (t) => {
   const { files } = render(t, { mutate: withFactory(FACTORY) });
   for (const workflow of workflowsOf(files)) {
     const pre = workflow.fm["pre-agent-steps"] ?? [];
-    if (/^(drift|implement)-/.test(workflow.id) || workflow.id === "cascade-ai-lab-to-hub") {
+    if (/^(drift|implement)-/.test(workflow.id) || workflow.id === "cascade-ai-lab-to-hub" || workflow.id === "sdlc-onboard") {
       sameSteps(pre.slice(0, 2), [TOKEN_STEP, INSTALL_PRIVATE], `${workflow.id} pre-agent-steps`);
       assert.equal(pre.filter((step) => step.id === "factory_token").length, 1);
     } else {

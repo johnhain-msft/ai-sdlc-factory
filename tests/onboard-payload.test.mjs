@@ -51,15 +51,35 @@ test("the defaults of the payload are the ones that need no secret of the adopte
   assert.equal(frontmatter.permissions["copilot-requests"], "write");
   assert.deepEqual(frontmatter.checkout[0]["github-app"], { "client-id": "${{ vars.APP_CLIENT_ID }}", "private-key": "${{ secrets.APP_PRIVATE_KEY }}" });
   assert.deepEqual(frontmatter["safe-outputs"]["create-pull-request"]["protected-files"], { policy: "blocked", exclude: [] });
-  assert.match(bodyOf(renderOnboardPayload()), /Run `node node_modules\/ai-sdlc-factory\/bin\/sdlc-onboard\.mjs --repo <repo>`/);
+  assert.match(bodyOf(renderOnboardPayload()), /already run the onboarding command on the runner[^\n]*`node node_modules\/ai-sdlc-factory\/bin\/sdlc-onboard\.mjs --repo <repo>`/);
 });
 
-test("the payload exposes every onboarding input and passes it to the recording step through the environment", () => {
+test("the payload exposes every onboarding input and passes it to the recording step through the environment, next to the credentials that only that step holds", () => {
   const frontmatter = frontmatterOf(renderOnboardPayload());
   const inputs = ["repo", "downstream", "strategy", "watch_url", "schedule", "mode", "instructions", "manifest"];
   assert.deepEqual(Object.keys(frontmatter.on.workflow_dispatch.inputs), inputs);
   const recording = frontmatter["pre-agent-steps"].find((step) => step.name === "Record the onboarding inputs");
-  assert.deepEqual(recording.env, Object.fromEntries(inputs.map((name) => [`INPUT_${name.toUpperCase()}`, `\${{ inputs.${name} }}`])));
+  assert.deepEqual(
+    recording.env,
+    {
+      ...Object.fromEntries(inputs.map((name) => [`INPUT_${name.toUpperCase()}`, `\${{ inputs.${name} }}`])),
+      APP_CLIENT_ID: "${{ vars.APP_CLIENT_ID }}",
+      APP_PRIVATE_KEY: "${{ secrets.APP_PRIVATE_KEY }}",
+      GH_TOKEN: "${{ steps.onboard_app_token.outputs.token }}",
+      SDLC_GH_AW_DATA_HOME: "/tmp/gh-aw-cli",
+      XDG_DATA_HOME: "/tmp/gh-aw-cli",
+    },
+  );
+});
+
+test("the payload runs the onboarding command before the agent: install, isolated CLI, token, then the recording step, and the agent keeps no network", () => {
+  const frontmatter = frontmatterOf(renderOnboardPayload());
+  assert.deepEqual(
+    frontmatter["pre-agent-steps"].map((step) => step.name ?? step.uses ?? step.run),
+    ["npm ci --ignore-scripts", "Install isolated gh-aw CLI", "Name the repositories of the onboarding token", "Mint the onboarding GitHub App token", "Record the onboarding inputs"],
+  );
+  assert.deepEqual(frontmatter.network, { allowed: [] });
+  assert.deepEqual(frontmatter.tools.bash, ["cat", "date", "find", "git", "grep", "head", "ls", "node", "tail", "wc"], "no gh in the agent's shell");
 });
 
 test("the render is deterministic, and checkRendered finds nothing to object to in it", (t) => {
@@ -70,7 +90,7 @@ test("the render is deterministic, and checkRendered finds nothing to object to 
 });
 
 test("the payload compiles under the real gh-aw in strict mode, with no bot in it", { skip: SKIP_REAL_GH_AW }, (t) => {
-  assertGhAwAtLeast("1.0.1");
+  assertGhAwAtLeast("1.2.2");
   const outcome = compileStrict(t, new Map([[ONBOARD, renderOnboardPayload()]]), { actionsLock: ACTIONS_LOCK });
   assert.equal(outcome.results.length, 1, outcome.stderr);
   assert.deepEqual(outcome.results.filter((entry) => entry.valid !== true), []);
