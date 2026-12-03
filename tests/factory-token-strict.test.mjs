@@ -91,11 +91,11 @@ test("negative control: a factory token step without repositories and permission
     }
     stripped.set(workflow.file, `---\n${YAML.stringify(fm, { lineWidth: 0, indent: 2, aliasDuplicateObjects: false, minContentWidth: 0 })}---\n\n${bodyOf(workflow.text)}\n`);
   }
-  assert.equal(touched, 13, "the rendered fleet has 13 factory token steps outside the router (the mini fleet: 14 with it)");
+  assert.equal(touched, 14, "the rendered fleet has 14 factory token steps outside the router (the mini fleet: 15 with it)");
   const outcome = compileStrict(t, stripped, { actionsLock: ACTIONS_LOCK });
   const rejected = invalid(outcome);
-  // every workflow that installs the factory is refused; the onboarding workflow installs nothing
-  assert.deepEqual(rejected.map((entry) => entry.workflow).sort(), ["cascade-ai-lab-to-hub.md", "cascade-mechanical-docs-to-hub.md", "drift-docs-site.md", "drift-lab-content.md", "implement-docs-site.md", "implement-lab-content.md"].sort());
+  // every workflow that installs the factory is refused, the onboarding workflow among them: it runs its command on the runner, so it installs the factory as well
+  assert.deepEqual(rejected.map((entry) => entry.workflow).sort(), ["cascade-ai-lab-to-hub.md", "cascade-mechanical-docs-to-hub.md", "drift-docs-site.md", "drift-lab-content.md", "implement-docs-site.md", "implement-lab-content.md", "sdlc-onboard.md"].sort());
   for (const entry of rejected) {
     assert.match(entry.errors.join("\n"), /strict mode: actions\/create-github-app-token in job "[a-z_]+" has no explicit repositories input/, entry.workflow);
   }
