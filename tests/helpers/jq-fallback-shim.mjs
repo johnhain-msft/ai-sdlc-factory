@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // A hermetic stand-in for jq, for the tests that run the zero-install fallback of the failure escalation on a machine that has none (the tests use the real jq when there is
-// one on PATH). It supports exactly the four programs that the fallback runs, matched by their text, each on standard input, and refuses anything else with exit code 3 so that a
+// one on PATH). It supports exactly the five programs that the fallback runs, matched by their text, each on standard input, and refuses anything else with exit code 3 so that a
 // change of the script cannot pass here unnoticed:
 //   jq -c --arg title <t> '[.[] | select(.title == $title and (has("pull_request") | not))] | first // empty'    the first issue of the title that is not a pull request, compact; nothing when none
 //   jq 'length'                                                                                               the length of an array
 //   jq -r '.number'                                                                                           a field of an object, raw
 //   jq -r '.body // ""'                                                                                       a string field, raw, "" when it is null
+//   jq -r '.[] | .body // ""'                                                                                 the `body` of each element of an array, raw, "" when it is null, one per line (real jq's
+//                                                                                                             answer for an input that is not an array is an error, exit 5)
 import fs from "node:fs";
 
 const args = process.argv.slice(2);
@@ -37,6 +39,12 @@ if (program === FIRST) {
   process.stdout.write(`${input.number}\n`);
 } else if (program === '.body // ""' && flags.join(" ") === "-r") {
   process.stdout.write(`${input.body ?? ""}\n`);
+} else if (program === '.[] | .body // ""' && flags.join(" ") === "-r") {
+  if (!Array.isArray(input)) {
+    process.stderr.write("jq: error (at <stdin>:0): the input is not an array\n");
+    process.exit(5);
+  }
+  for (const element of input) process.stdout.write(`${element?.body ?? ""}\n`);
 } else {
   refuse("unsupported program");
 }

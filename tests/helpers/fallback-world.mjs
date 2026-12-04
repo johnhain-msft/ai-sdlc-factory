@@ -3,7 +3,7 @@
 //
 //   const world = createFallbackWorld(t);
 //   const run = world.run(step, world.envOf(step, { correlation_id: "..." }));
-//   world.issues();  world.calls();  world.seed([...]);
+//   world.issues();  world.comments(number);  world.calls();  world.seed([...]);  world.comment(number, text);
 //
 // jq is the real one when the machine has it (a runner does); otherwise it is the stand-in of jq-fallback-shim.mjs, which runs exactly the programs that the fallback uses.
 // The PATH holds the two launchers and the tools that bash itself needs (sed, grep, tail, date): no node, no npm and no git, as in a job whose install step failed.
@@ -52,7 +52,7 @@ export function createFallbackWorld(t) {
   const box = new BashSandbox();
   const store = path.join(directory, "store.json");
   const write = (value) => fs.writeFileSync(store, JSON.stringify(value));
-  write({ issues: [], next: 1, calls: [] });
+  write({ issues: [], next: 1, calls: [], comments: [], nextComment: 1 });
   t.after(() => {
     box.cleanup();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -79,17 +79,29 @@ export function createFallbackWorld(t) {
         ]),
       );
     },
-    /** Issues that exist already: { title, body, labels: [name], state, pull_request } (the number is given when it is not). */
+    /**
+     * Issues that exist already: { title, body, labels: [name], state, pull_request, comments: [text] } (the number is given when it is not). The comments, oldest first, are
+     * the texts that the issue carries before the step runs.
+     */
     seed(issues) {
       const state = read();
-      for (const issue of issues) {
+      for (const { comments = [], ...issue } of issues) {
         const number = issue.number ?? state.next++;
         state.next = Math.max(state.next, number + 1);
         state.issues.push({ number, state: "open", body: "", ...issue, labels: (issue.labels ?? ["sdlc-gate-failure"]).map((name) => ({ name })) });
+        for (const body of comments) state.comments.push({ id: state.nextComment++, issue: number, body });
       }
       write(state);
     },
+    /** Adds a comment to the issue `number`, as someone who is not the step under test would. */
+    comment(number, body) {
+      const state = read();
+      state.comments.push({ id: state.nextComment++, issue: number, body });
+      write(state);
+    },
     issues: () => read().issues,
+    /** The comments that the issues carry, oldest first: those of the issue `number`, or all of them. */
+    comments: (number) => read().comments.filter((comment) => number === undefined || comment.issue === number),
     calls: () => read().calls,
     /** Runs the script of a step. `env` is the step's environment with the values of its expressions; the runner's own variables are added. */
     run(step, env = {}, { fail } = {}) {
