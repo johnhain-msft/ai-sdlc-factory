@@ -17,6 +17,7 @@ import YAML from "yaml";
 import { DEFAULT_MANIFEST_FILE, MANIFEST_ENV, ManifestLocationError, workspaceManifestPath } from "./lib/manifest-location.mjs";
 import { FACTORY_TOKEN_STEP_ID, factoryDirProblem, factoryRelative, factorySlug, factoryWorkspacePath, fillPlaceholders, resolveFactory } from "./lib/factory-block.mjs";
 import { cascadeFallbackStep, driftFallbackStep } from "./lib/failure-fallback.mjs";
+import { otlpEndpointProblem } from "./lib/otlp-endpoint.mjs";
 import { STRATEGY_SCANNERS } from "./lib/upkeep-strategies.mjs";
 
 // ---------------------------------------------------------------------------------------
@@ -508,22 +509,6 @@ function validWatchUrl(url) {
 
 function watchHostnames(urls) {
   return uniqueSorted(urls.map((entry) => validWatchUrl(entry.url).hostname).filter(Boolean));
-}
-
-/** Why a static OTLP endpoint cannot be used, or null: it needs a host that the network allowlist can name, and it never carries a credential. */
-function otlpEndpointProblem(endpoint) {
-  let parsed;
-  try {
-    parsed = new URL(endpoint);
-  } catch {
-    return "is not an absolute URL";
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "is not an http or https URL";
-  if (parsed.username !== "" || parsed.password !== "") return "embeds credentials: a credential is never written to the manifest (name the secret that holds it in headerSecrets)";
-  const authority = endpoint.slice(endpoint.indexOf("//") + 2).split(/[/?#]/)[0];
-  if (parsed.hostname === "" || /[*]/.test(authority) || /%2a/i.test(authority)) return "needs an exact hostname without a wildcard";
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(parsed.hostname) || parsed.hostname.startsWith("[")) return "uses an IP literal, which the network allowlist cannot name: give a hostname";
-  return null;
 }
 
 /** The hosts that the agent of a drift workflow may reach: those of the watched URLs and those of the cited pages (SPEC-02 AC3, AC43). */
@@ -3225,7 +3210,7 @@ export function checkRendered(files, request, manifest) {
       const headers = isObj(otlp.headers) ? otlp.headers : {};
       if (!isObj(otlp.headers)) add(file, "otlp-header-literal", `${file} observability.otlp.headers must map header names to secret references`);
       for (const [header, value] of Object.entries(headers)) {
-        if (typeof value !== "string" || !/^\$\{\{ secrets\.[A-Za-z_][A-Za-z0-9_]* \}\}$/.test(value)) {
+        if (typeof value !== "string" || !/^\$\{\{ secrets\.(?![Gg][Ii][Tt][Hh][Uu][Bb]_)[A-Za-z_][A-Za-z0-9_]* \}\}$/.test(value)) {
           add(file, "otlp-header-literal", `${file} observability.otlp.headers.${header} must be the reference to a secret by name (a literal value is a credential in the workflow)`);
         }
       }

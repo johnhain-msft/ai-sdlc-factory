@@ -41,7 +41,7 @@
     },
     "memoryPackPath": {
       "description": "Optional path of the human-approved SCNS memory pack of this repository; the default of its project and edge presets.",
-      "$ref": "#/definitions/moduleRelativePath"
+      "$ref": "#/definitions/moduleMemoryPackPath"
     },
     "publishHooks": {
       "description": "Optional data that the module publishes for later phases (the receipts of its releases and deployments). Onboarding carries it and runs nothing.",
@@ -68,6 +68,13 @@
       "description": "A path inside the repository: not empty, no leading '/', no drive-letter prefix, no '..' segment, no backslash and no control character (U+0000 to U+001F and U+007F to U+009F).",
       "type": "string",
       "minLength": 1,
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "moduleMemoryPackPath": {
+      "description": "A relative memory-pack path inside the repository, capped at 240 characters to match sdlc.schema.json's memoryPack limit.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
       "pattern": "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\\\u0000-\\u001f\\u007f-\\u009f]+$"
     },
     "moduleProjectPreset": {
@@ -97,7 +104,7 @@
             "bashCommands": { "type": "array", "items": { "type": "string" } }
           }
         },
-        "memoryPackPath": { "$ref": "#/definitions/moduleRelativePath" }
+        "memoryPackPath": { "$ref": "#/definitions/moduleMemoryPackPath" }
       }
     },
     "moduleEdgePreset": {
@@ -140,7 +147,7 @@
             "bashCommands": { "type": "array", "items": { "type": "string" } }
           }
         },
-        "memoryPackPath": { "$ref": "#/definitions/moduleRelativePath" }
+        "memoryPackPath": { "$ref": "#/definitions/moduleMemoryPackPath" }
       }
     }
   }

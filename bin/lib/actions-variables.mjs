@@ -6,6 +6,7 @@
 
 import { SdlcError } from "./errors.mjs";
 import { splitSlug } from "./validators.mjs";
+import { otlpEndpointProblem } from "../../src/lib/otlp-endpoint.mjs";
 import { CANONICAL_FIELD, DIALECTS, LEGACY_FIELD } from "../../src/routing/sync-state.mjs";
 
 export const APP_CLIENT_ID_VARIABLE = "APP_CLIENT_ID";
@@ -141,7 +142,11 @@ export function aiCreditVariableValue(limit) {
 export function finopsVariablesOf(manifest) {
   const variables = [];
   const endpoint = manifest.observability?.otlp?.endpoint;
-  if (typeof endpoint === "string") variables.push({ name: OTLP_ENDPOINT_VARIABLE, value: endpoint });
+  if (typeof endpoint === "string") {
+    const problem = otlpEndpointProblem(endpoint);
+    if (problem !== null) throw new SdlcError(`observability.otlp.endpoint ${problem}`, { code: "variable-value" });
+    variables.push({ name: OTLP_ENDPOINT_VARIABLE, value: endpoint });
+  }
   const limits = [
     ["maxAiCredits", MAX_AI_CREDITS_VARIABLE, true],
     ["maxDailyAiCredits", MAX_DAILY_AI_CREDITS_VARIABLE, false],
