@@ -323,7 +323,27 @@ jobs:
           if [ -n "$existing" ]; then
             number="$(jq -r '.number' <<<"$existing")"
             earlier="$(jq -r '.body // ""' <<<"$existing")"
-            case "$earlier" in *"${RUN_URL}"*) echo "this run is already recorded in issue #${number}"; exit 0 ;; esac
+            # a run is recorded once: the script of the factory names it in the body of the issue that it opens, and in a comment of an issue that exists
+            names_run() {
+              local rest="$1"
+              while [ -n "$RUN_URL" ] && [[ "$rest" == *"$RUN_URL"* ]]; do
+                rest="${rest#*"$RUN_URL"}"
+                case "$rest" in [0-9]*) ;; *) return 0 ;; esac
+              done
+              return 1
+            }
+            if names_run "$earlier"; then echo "this run is already recorded in issue #${number}"; exit 0; fi
+            comment_total=0
+            comment_page=1
+            while [ "$comment_page" -le 100 ]; do
+              comments="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${number}/comments?per_page=100&page=${comment_page}")"
+              written="$(jq -r '.[] | .body // ""' <<<"$comments")"
+              size="$(jq 'length' <<<"$comments")"
+              if names_run "$written"; then echo "this run is already recorded in issue #${number}"; exit 0; fi
+              comment_total=$((comment_total + size))
+              if [ "$size" -lt 100 ]; then break; fi
+              comment_page=$((comment_page + 1))
+            done
             history="$(printf '%s\n' "$earlier" | sed -n '/^## History$/,$p' | grep '^- ' | tail -n 19 || true)"
             count="$(printf '%s\n' "$earlier" | sed -n 's/^| Occurrences | \([0-9][0-9]*\) |$/\1/p' | tail -n 1)"
             if [ -z "$count" ]; then count="$(printf '%s\n' "$history" | grep -c '^- ' || true)"; fi
@@ -348,6 +368,24 @@ jobs:
             printf '%s\n\n' "$entry"
             printf 'A second failure of the same workflow on the same downstream repository updates this issue instead of opening another. Close it once the cause is fixed.\n'
           )"
+          if [ -n "$existing" ] && { [ "$count" -eq 0 ] || [ "$comment_total" -gt 0 ]; }; then
+            # the body is not this step's to edit: it holds no count of earlier failures, so the script of the factory wrote it, or something else has been written to the issue since, so the
+            # count that this step keeps in the body would no longer be the count of the issue. The script records a later failure by a comment and leaves the body alone, and so does this step
+            comment="$(
+              printf 'Another failure was recorded for this issue. A job of the `%s` workflow failed before the factory could record it, so the zero-install fallback did, with `gh` and `jq` alone; the run says why.\n\n' "$WORKFLOW_ID"
+              printf '| | |\n|---|---|\n'
+              printf '| Workflow | `%s` |\n' "$WORKFLOW_ID"
+              printf '| Subject | `%s` |\n' "$subject"
+              printf '| Correlation id | `%s` |\n' "$correlation"
+              printf '| Target | %s |\n' "$revision"
+              printf '| Run | %s |\n' "$RUN_URL"
+              printf '| When | %s |\n' "$now"
+              printf '| Reason | `not determined (see the run)` |\n'
+            )"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${number}/comments" -f body="$comment" >/dev/null
+            echo "commented on issue #${number}: ${title}"
+            exit 0
+          fi
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/${number}" -f body="$body" >/dev/null
             echo "updated issue #${number}: ${title}"
@@ -447,7 +485,27 @@ jobs:
           if [ -n "$existing" ]; then
             number="$(jq -r '.number' <<<"$existing")"
             earlier="$(jq -r '.body // ""' <<<"$existing")"
-            case "$earlier" in *"${RUN_URL}"*) echo "this run is already recorded in issue #${number}"; exit 0 ;; esac
+            # a run is recorded once: the script of the factory names it in the body of the issue that it opens, and in a comment of an issue that exists
+            names_run() {
+              local rest="$1"
+              while [ -n "$RUN_URL" ] && [[ "$rest" == *"$RUN_URL"* ]]; do
+                rest="${rest#*"$RUN_URL"}"
+                case "$rest" in [0-9]*) ;; *) return 0 ;; esac
+              done
+              return 1
+            }
+            if names_run "$earlier"; then echo "this run is already recorded in issue #${number}"; exit 0; fi
+            comment_total=0
+            comment_page=1
+            while [ "$comment_page" -le 100 ]; do
+              comments="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${number}/comments?per_page=100&page=${comment_page}")"
+              written="$(jq -r '.[] | .body // ""' <<<"$comments")"
+              size="$(jq 'length' <<<"$comments")"
+              if names_run "$written"; then echo "this run is already recorded in issue #${number}"; exit 0; fi
+              comment_total=$((comment_total + size))
+              if [ "$size" -lt 100 ]; then break; fi
+              comment_page=$((comment_page + 1))
+            done
             history="$(printf '%s\n' "$earlier" | sed -n '/^## History$/,$p' | grep '^- ' | tail -n 19 || true)"
             count="$(printf '%s\n' "$earlier" | sed -n 's/^| Occurrences | \([0-9][0-9]*\) |$/\1/p' | tail -n 1)"
             if [ -z "$count" ]; then count="$(printf '%s\n' "$history" | grep -c '^- ' || true)"; fi
@@ -472,6 +530,24 @@ jobs:
             printf '%s\n\n' "$entry"
             printf 'A second failure of the same workflow on the same downstream repository updates this issue instead of opening another. Close it once the cause is fixed.\n'
           )"
+          if [ -n "$existing" ] && { [ "$count" -eq 0 ] || [ "$comment_total" -gt 0 ]; }; then
+            # the body is not this step's to edit: it holds no count of earlier failures, so the script of the factory wrote it, or something else has been written to the issue since, so the
+            # count that this step keeps in the body would no longer be the count of the issue. The script records a later failure by a comment and leaves the body alone, and so does this step
+            comment="$(
+              printf 'Another failure was recorded for this issue. A job of the `%s` workflow failed before the factory could record it, so the zero-install fallback did, with `gh` and `jq` alone; the run says why.\n\n' "$WORKFLOW_ID"
+              printf '| | |\n|---|---|\n'
+              printf '| Workflow | `%s` |\n' "$WORKFLOW_ID"
+              printf '| Subject | `%s` |\n' "$subject"
+              printf '| Correlation id | `%s` |\n' "$correlation"
+              printf '| Target | %s |\n' "$revision"
+              printf '| Run | %s |\n' "$RUN_URL"
+              printf '| When | %s |\n' "$now"
+              printf '| Reason | `not determined (see the run)` |\n'
+            )"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${number}/comments" -f body="$comment" >/dev/null
+            echo "commented on issue #${number}: ${title}"
+            exit 0
+          fi
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/${number}" -f body="$body" >/dev/null
             echo "updated issue #${number}: ${title}"

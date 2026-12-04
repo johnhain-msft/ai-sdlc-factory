@@ -197,7 +197,8 @@ test("AC38: no generated workflow writes a variable, secret or state: the AC38 w
   for (const name of listFiles(PRESET_ROOT, W).filter((file) => /cascade-.*\.md$|cascade-router\.yml$/.test(file))) files.push([name, readText(abs(name))]);
   assert.ok(files.length >= 8);
   // The one write that a workflow may make with `gh api` is the failure issue of its zero-install fallback (SPEC-07 AC12, AC13): a POST or a PATCH of an issue of the workflow's own
-  // repository. Taking those out first leaves the scan to every other `gh api` call, which still may not be a write.
+  // repository, or a POST of a comment of one (a cascade step adds a comment to an issue that its factory script wrote, as that script does). Taking those out first leaves the scan
+  // to every other `gh api` call, which still may not be a write.
   const ISSUE_WRITE = /gh api -X (?:PATCH|POST) "repos\/\$\{GITHUB_REPOSITORY\}\/issues[^"]*"/g;
   let issueWrites = 0;
   for (const [name, text] of files) {
@@ -205,7 +206,7 @@ test("AC38: no generated workflow writes a variable, secret or state: the AC38 w
     if (/cascade-/.test(name)) assert.equal(/actions\/variables/.test(text), false, `${name}: actions/variables`);
     const writes = text.match(ISSUE_WRITE) ?? [];
     issueWrites += writes.length;
-    if (/cascade-.*\.md$/.test(name)) assert.equal(writes.length, 4, `${name}: two issue writes (the update and the creation) in each of the two custom jobs, and none elsewhere`);
+    if (/cascade-.*\.md$/.test(name)) assert.equal(writes.length, 6, `${name}: three issue writes (the comment, the update and the creation) in each of the two custom jobs, and none elsewhere`);
     if (/\/(?:drift|implement)-.*\.md$/.test(name)) assert.equal(writes.length, 2, `${name}: the update and the creation of the issue of the escalation fallback, and nothing else`);
     if (/sdlc-onboard\.md$|cascade-router\.yml$/.test(name)) assert.equal(writes.length, 0, `${name}: no issue write`);
     assert.equal(/gh api[^\n]*(-X|--method)\s+(PATCH|POST|PUT|DELETE)/i.test(text.replace(ISSUE_WRITE, "")), false, `${name}: a non-GET gh api call`);

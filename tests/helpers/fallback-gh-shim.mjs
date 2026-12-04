@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // A hermetic stand-in for `gh api`, for the tests that run the zero-install fallback of the failure escalation (SPEC-07 AC12, AC13) on a machine whose runner has no network.
-// It keeps the issues of one repository in a JSON file (GH_FAKE_STORE) and implements the three requests that the fallback makes:
+// It keeps the issues of one repository, and the comments of those issues, in a JSON file (GH_FAKE_STORE) and implements the five requests that the fallback makes:
 //   gh api "repos/<owner>/<repo>/issues?state=open&labels=<label>&per_page=<n>&page=<p>"     the open issues that carry the label, one page
 //   gh api -X POST  repos/<owner>/<repo>/issues -f title=... -f body=... -f labels[]=...      opens an issue
 //   gh api -X PATCH repos/<owner>/<repo>/issues/<number> -f body=...                         replaces the body of an issue
-// Every call is recorded in the store (`calls`), with the token that it carried. GH_FAKE_FAIL names a request that answers 403 (list, create or update); anything else that
-// is asked for exits 3, so that a script that calls something unexpected cannot go unnoticed.
+//   gh api "repos/<owner>/<repo>/issues/<number>/comments?per_page=<n>&page=<p>"             the comments of an issue, oldest first, one page
+//   gh api -X POST  repos/<owner>/<repo>/issues/<number>/comments -f body=...                adds a comment to an issue
+// Every call is recorded in the store (`calls`), with the token that it carried. GH_FAKE_FAIL names a request that answers 403 (list, create, update, comments or comment);
+// anything else that is asked for exits 3, so that a script that calls something unexpected cannot go unnoticed.
 import fs from "node:fs";
 
 const storeFile = process.env.GH_FAKE_STORE;
@@ -42,9 +44,23 @@ const params = Object.fromEntries(new URLSearchParams(query));
 store.calls.push({ method, path: pathPart, params, fields, arrays, token: process.env.GH_TOKEN ?? null });
 const issues = /^repos\/([^/]+\/[^/]+)\/issues$/.exec(pathPart);
 const issue = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(pathPart);
-const kind = method === "GET" && issues ? "list" : method === "POST" && issues ? "create" : method === "PATCH" && issue ? "update" : null;
+const thread = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(pathPart);
+const kind =
+  method === "GET" && issues
+    ? "list"
+    : method === "POST" && issues
+      ? "create"
+      : method === "PATCH" && issue
+        ? "update"
+        : method === "GET" && thread
+          ? "comments"
+          : method === "POST" && thread
+            ? "comment"
+            : null;
 if (kind === null) refuse(`fake gh: unsupported request: ${method} ${pathPart}`, 3);
 if (process.env.GH_FAKE_FAIL === kind) refuse(`gh: Resource not accessible by integration (HTTP 403)`, 1);
+store.comments ??= [];
+store.nextComment ??= 1;
 
 const answer = (value) => {
   save();
@@ -59,9 +75,21 @@ if (kind === "list") {
   const created = { number: store.next++, title: fields.title, body: fields.body, state: "open", labels: (arrays.labels ?? []).map((name) => ({ name })), html_url: `https://github.com/${issues[1]}/issues/${store.next - 1}` };
   store.issues.push(created);
   answer(created);
-} else {
+} else if (kind === "update") {
   const found = store.issues.find((candidate) => candidate.number === Number(issue[2]));
   if (found === undefined) refuse("gh: Not Found (HTTP 404)", 1);
   if (fields.body !== undefined) found.body = fields.body;
   answer(found);
+} else {
+  const number = Number(thread[2]);
+  if (!store.issues.some((candidate) => candidate.number === number)) refuse("gh: Not Found (HTTP 404)", 1);
+  if (kind === "comments") {
+    const perPage = Number(params.per_page ?? 30);
+    const page = Number(params.page ?? 1);
+    answer(store.comments.filter((comment) => comment.issue === number).slice((page - 1) * perPage, page * perPage));
+  } else {
+    const created = { id: store.nextComment++, issue: number, body: fields.body };
+    store.comments.push(created);
+    answer(created);
+  }
 }
