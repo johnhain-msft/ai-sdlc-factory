@@ -7,6 +7,7 @@
 //
 // jq is the real one when the machine has it (a runner does); otherwise it is the stand-in of jq-fallback-shim.mjs, which runs exactly the programs that the fallback uses.
 // The PATH holds the two launchers and the tools that bash itself needs (sed, grep, tail, date): no node, no npm and no git, as in a job whose install step failed.
+// Each permitted host tool has its own launcher in this world's bin. Adding its parent directory to PATH would also expose any Node, npm or git installed there.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -23,18 +24,30 @@ export const CENTRAL = "example-org/orchestrator";
 
 const whichJq = () => {
   const found = spawnSync(process.platform === "win32" ? "where" : "which", ["jq"], { encoding: "utf8", windowsHide: true });
-  return found.status === 0 ? path.dirname(found.stdout.split(/\r?\n/)[0]) : null;
+  return found.status === 0 ? found.stdout.split(/\r?\n/)[0] : null;
 };
-const JQ_DIRECTORY = whichJq();
+const JQ_PROGRAM = whichJq();
 
 /** True when a real jq answers on PATH: the tests then run the script against it, and the stand-in is not used. */
-export const HAS_REAL_JQ = JQ_DIRECTORY !== null;
+export const HAS_REAL_JQ = JQ_PROGRAM !== null;
 
-/** The directories that the script may use besides the two launchers: the tools that bash needs, and nothing of the toolchain. */
-function systemPath() {
-  if (process.platform !== "win32") return ["/usr/bin", "/bin"];
-  const root = path.resolve(path.dirname(findBash()), "..");
-  return [path.join(root, "usr", "bin")].filter((directory) => fs.existsSync(directory));
+/** Expose only the host programs that the fallback needs, not the other programs in their installation directories. */
+function systemTools(directory) {
+  const bashDirectory = process.platform === "win32" ? path.dirname(findBash()) : null;
+  const roots = bashDirectory === null ? ["/usr/bin", "/bin"] : [bashDirectory, path.resolve(bashDirectory, "..", "usr", "bin")];
+  for (const name of ["date", "sed", "grep", "tail"]) {
+    const source = roots.map((root) => path.join(root, `${name}${process.platform === "win32" ? ".exe" : ""}`)).find((file) => fs.existsSync(file));
+    if (source === undefined) throw new Error(`the fallback runtime tests require ${name}`);
+    programLauncher(directory, name, source);
+  }
+  if (HAS_REAL_JQ) programLauncher(directory, "jq", JQ_PROGRAM);
+}
+
+function programLauncher(directory, name, executable) {
+  const file = path.join(directory, name);
+  const flags = name === "jq" && process.platform === "win32" ? " --binary" : "";
+  fs.writeFileSync(file, `#!/bin/sh\nexec "${forward(executable)}"${flags} "$@"\n`);
+  fs.chmodSync(file, 0o755);
 }
 
 function launcher(directory, name, script) {
@@ -49,6 +62,7 @@ export function createFallbackWorld(t) {
   fs.mkdirSync(bin);
   launcher(bin, "gh", GH_SHIM);
   if (!HAS_REAL_JQ) launcher(bin, "jq", JQ_SHIM);
+  systemTools(bin);
   const box = new BashSandbox();
   const store = path.join(directory, "store.json");
   const write = (value) => fs.writeFileSync(store, JSON.stringify(value));
@@ -57,7 +71,7 @@ export function createFallbackWorld(t) {
     box.cleanup();
     fs.rmSync(directory, { recursive: true, force: true });
   });
-  const searchPath = [bin, ...(HAS_REAL_JQ ? [JQ_DIRECTORY] : []), ...systemPath()].join(path.delimiter);
+  const searchPath = bin;
   const read = () => JSON.parse(fs.readFileSync(store, "utf8"));
   const runner = { "secrets.GITHUB_TOKEN": "ghs_fixturejobtoken", "github.server_url": "https://github.com", "github.repository": CENTRAL, "github.run_id": "1001" };
   return {
@@ -105,7 +119,10 @@ export function createFallbackWorld(t) {
     calls: () => read().calls,
     /** Runs the script of a step. `env` is the step's environment with the values of its expressions; the runner's own variables are added. */
     run(step, env = {}, { fail } = {}) {
-      return box.run(step.run, {
+      // Git Bash can prepend its own Git directories while starting. Reassert the controlled PATH after startup, before any command of the step can run.
+      const shellPath = process.platform === "win32" ? forward(searchPath).replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`) : searchPath;
+      const script = `export PATH='${shellPath.replaceAll("'", "'\\''")}'\n${step.run}`;
+      return box.run(script, {
         PATH: searchPath,
         Path: searchPath,
         GH_FAKE_STORE: forward(store),
