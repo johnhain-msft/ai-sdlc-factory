@@ -193,6 +193,9 @@ const INVALID = {
   "a C1 control character in a path": (marker) => (marker.publishHooks[0].artifactPath = "a\u0085b.json"),
   "an empty path": (marker) => (marker.codeownersPath = ""),
   "a drive-letter path": (marker) => (marker.codeownersPath = "C:/OWNERS"),
+  "a root memoryPackPath longer than 240 characters": (marker) => (marker.memoryPackPath = `${"a/".repeat(120)}p.md`),
+  "a project memoryPackPath longer than 240 characters": (marker) => (marker.projects[0].memoryPackPath = `${"a/".repeat(120)}p.md`),
+  "an edge memoryPackPath longer than 240 characters": (marker) => (marker.dependencyEdges[0].memoryPackPath = `${"a/".repeat(120)}p.md`),
 };
 for (const [label, change] of Object.entries(INVALID)) {
   test(`AC1: a marker with ${label} is invalid`, () => {
@@ -203,7 +206,7 @@ for (const [label, change] of Object.entries(INVALID)) {
 }
 
 test("AC1: a path that stays inside the repository is valid, whatever it is called", () => {
-  for (const value of [".scns/memory-pack.md", "docs/OWNERS", "a.b/c..d/e", "...", "dir/.hidden", "a b/c d.md", "ünïcode/файл.md"]) {
+  for (const value of [".scns/memory-pack.md", "docs/OWNERS", "a.b/c..d/e", "...", "dir/.hidden", "a b/c d.md", "ünïcode/файл.md", `${"a".repeat(237)}.md`]) {
     assert.equal(validateModulePreset(withChange(COMPLETE, (marker) => (marker.memoryPackPath = value))).valid, true, value);
   }
 });

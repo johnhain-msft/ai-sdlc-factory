@@ -149,6 +149,23 @@ test("AC10: a limit that cannot be a 64-bit integer variable stops the run with 
   assert.throws(() => finopsVariablesOf({ budgets: { maxAiCredits: 0 } }), (error) => error.code === "variable-value");
 });
 
+test("AC10: an OTLP endpoint that the reconciler would refuse (embedded credentials, IP literal, wildcard, non-http) is rejected before any variable write, without leaking the credential", () => {
+  for (const endpoint of [
+    "https://user:supersecret@otel.example.com",
+    "https://127.0.0.1:4318",
+    "https://[::1]:4318",
+    "https://*.example.com",
+    "ftp://otel.example.com",
+    "not-a-url",
+  ]) {
+    assert.throws(
+      () => finopsVariablesOf({ observability: { otlp: { endpoint } } }),
+      (error) => error.name === "SdlcError" && error.code === "variable-value" && /observability\.otlp\.endpoint/.test(error.message) && !error.message.includes("supersecret"),
+      endpoint,
+    );
+  }
+});
+
 // --- the upsert --------------------------------------------------------------------------------------------------------------
 
 for (const name of FOUR) {

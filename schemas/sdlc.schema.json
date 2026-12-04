@@ -100,10 +100,10 @@
           "pattern": "^https?://\\S+$"
         },
         "headerSecrets": {
-          "description": "HTTP header name to the name of the GitHub Actions secret that holds its value (for example Authorization to OTLP_TOKEN). The secret is referenced by name in the frontmatter and never written; a name that starts with GITHUB_ is not a secret that a workflow can read.",
+          "description": "HTTP header name to the name of the GitHub Actions secret that holds its value (for example Authorization to OTLP_TOKEN). The secret is referenced by name in the frontmatter and never written; a name that starts with GITHUB_ (case-insensitive) is not a secret that a workflow can read.",
           "type": "object",
           "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$" },
-          "additionalProperties": { "type": "string", "pattern": "^(?!GITHUB_)[A-Za-z_][A-Za-z0-9_]{0,99}$" }
+          "additionalProperties": { "type": "string", "pattern": "^(?![Gg][Ii][Tt][Hh][Uu][Bb]_)[A-Za-z_][A-Za-z0-9_]{0,99}$" }
         },
         "ifMissing": {
           "description": "What the workflow does when the exporter has no endpoint or credentials to use: error, warn or ignore.",

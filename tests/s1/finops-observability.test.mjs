@@ -110,9 +110,9 @@ test("AC8: the endpoint is an http or https URL without white space", () => {
   }
 });
 
-test("AC8: headerSecrets maps a header name to the name of a secret: a GITHUB_ secret, an expression and a literal value are refused", () => {
+test("AC8: headerSecrets maps a header name to the name of a secret: a GITHUB_ secret (any case), an expression and a literal value are refused", () => {
   assert.ok(accepts(atRoot("observability", { otlp: { headerSecrets: { Authorization: "OTLP_TOKEN", "X-Team": "_TEAM_2" } } })));
-  for (const secret of ["GITHUB_TOKEN", "GITHUB_OTLP", "${{ secrets.OTLP_TOKEN }}", "Bearer abc 123", "1TOKEN", "A-B", "", 7, null, "A".repeat(101)]) {
+  for (const secret of ["GITHUB_TOKEN", "github_token", "GitHub_Token", "GITHUB_OTLP", "gItHuB_OTLP", "${{ secrets.OTLP_TOKEN }}", "Bearer abc 123", "1TOKEN", "A-B", "", 7, null, "A".repeat(101)]) {
     assert.equal(accepts(atRoot("observability", { otlp: { headerSecrets: { Authorization: secret } } })), false, JSON.stringify(secret));
   }
   for (const header of ["", "-Authorization", "Auth orization", "Auth:orization", "A".repeat(101)]) {
@@ -445,7 +445,7 @@ test("AC9: checkRendered refuses an OTLP header that is not the reference to a s
   withBlocks(manifest);
   const flagged = (changed) => checkRendered(changed, referenceRequest(), manifest).filter((entry) => !entry.valid);
   assert.deepEqual(flagged(files), []);
-  for (const literal of ["abc123", "Bearer abc123", "${{ secrets.OTLP_TOKEN }} ", "${{ vars.OTLP_TOKEN }}", "${{ secrets.A }}${{ secrets.B }}", "${{ secrets.OTLP_TOKEN || 'x' }}", "", 7, null]) {
+  for (const literal of ["abc123", "Bearer abc123", "${{ secrets.OTLP_TOKEN }} ", "${{ vars.OTLP_TOKEN }}", "${{ secrets.A }}${{ secrets.B }}", "${{ secrets.OTLP_TOKEN || 'x' }}", "${{ secrets.GITHUB_TOKEN }}", "${{ secrets.github_token }}", "${{ secrets.GitHub_Token }}", "", 7, null]) {
     const changed = withFrontmatter(files, "drift-docs-site", (front) => (front.observability.otlp.headers.Authorization = literal));
     const results = flagged(changed);
     assert.deepEqual(results.map((entry) => entry.file), [`${W}/drift-docs-site.md`], JSON.stringify(literal));
