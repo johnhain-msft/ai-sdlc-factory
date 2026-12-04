@@ -4,7 +4,9 @@
 // --downstream (AC4, AC49); the App credentials and GET /app (AC17, AC35); the read-only inspection (AC45); the
 // synthesis of the projects[] and dependencyEdges[] entries and of instructions/<projectKey>.md (AC46-AC50); the
 // atomic, comment-preserving write of sdlc.yaml (AC51); the create-if-missing state variable (AC52); S1 through C1
-// (AC36, AC38, AC39); the readiness checks (AC42); and the BootstrapSummaryReport on stdout (AC43, AC44).
+// (AC36, AC38, AC39); the readiness checks (AC42 — non-fatal on a GitHub Actions runner, where the reconciler has
+// already compiled strictly and gh aw doctor lacks secrets-read permission or flags pinned CLIs); and the
+// BootstrapSummaryReport on stdout (AC43, AC44).
 
 import fs from "node:fs";
 import path from "node:path";
@@ -287,7 +289,15 @@ async function onboard(argv, ctx) {
         doctorStatus: readiness.doctorStatus,
       }),
     );
-    return readiness.doctorStatus === "pass" ? 0 : 1;
+    if (readiness.doctorStatus === "pass") return 0;
+    if (env.GITHUB_ACTIONS === "true") {
+      logger.warn(
+        "readiness checks did not pass, continuing on GitHub Actions " +
+          "(the reconciler already compiled the workflows strictly; gh aw doctor needs permissions the runner token does not hold and flags pinned CLIs once newer releases ship)",
+      );
+      return 0;
+    }
+    return 1;
   } catch (error) {
     try {
       rollBack();

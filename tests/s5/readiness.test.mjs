@@ -6,7 +6,7 @@ import fs from "node:fs";
 import test from "node:test";
 import { READINESS_COMMANDS, runReadinessChecks } from "../../bin/lib/readiness.mjs";
 import { createLogger } from "../../bin/lib/logger.mjs";
-import { Capture, createScenario, errorResult, fixtureRepos } from "./helpers/harness.mjs";
+import { Capture, cleanEnv, createScenario, errorResult, fixtureRepos } from "./helpers/harness.mjs";
 
 const REPOS = fixtureRepos({ "example-owner/node-app": "node-app" });
 const real = (file) => fs.realpathSync.native(file);
@@ -95,6 +95,35 @@ test("AC42: the output of the readiness commands goes to stderr, never to stdout
     assert.match(result.stderr, /fake gh aw validate/);
     assert.match(result.stderr, /fake gh aw doctor/);
     assert.equal(/fake gh aw/.test(result.stdout), false);
+  } finally {
+    await scenario.cleanup();
+  }
+});
+
+test("AC42: on a GitHub Actions runner (GITHUB_ACTIONS=true), onboard treats readiness failure as non-fatal while bootstrap stays fatal and cleanEnv isolates host CI", async () => {
+  const prev = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = "true";
+  try {
+    assert.equal(cleanEnv().GITHUB_ACTIONS, undefined, "cleanEnv strips host GITHUB_ACTIONS so CI runs keep testing local strictness");
+  } finally {
+    if (prev === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = prev;
+  }
+
+  const scenario = await createScenario({ fake: { repos: REPOS }, gh: { validateExit: 0, doctorExit: 1 } });
+  try {
+    const onboardResult = await scenario.onboard(["--repo", "example-owner/node-app"], {
+      env: scenario.env({ ...scenario.appCredentials(), GITHUB_ACTIONS: "true" }),
+    });
+    assert.equal(onboardResult.code, 0, onboardResult.stderr);
+    assert.equal(JSON.parse(onboardResult.stdout).doctorStatus, "fail");
+    assert.deepEqual(aw(scenario), ["aw version", "aw validate", "aw doctor"]);
+
+    const bootstrapResult = await scenario.bootstrap(["--non-interactive"], {
+      env: scenario.env({ ...scenario.appCredentials(), GITHUB_ACTIONS: "true" }),
+    });
+    assert.equal(bootstrapResult.code, 1, "bootstrap keeps strict AC42 exit 1 even when GITHUB_ACTIONS=true");
+    assert.equal(JSON.parse(bootstrapResult.stdout).doctorStatus, "fail");
   } finally {
     await scenario.cleanup();
   }

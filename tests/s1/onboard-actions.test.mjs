@@ -16,7 +16,7 @@ import { assertGhAwAtLeast, compileStrict, SKIP_REAL_GH_AW } from "../helpers/re
 import { bodyOf, frontmatterOf, named } from "../helpers/rendered.mjs";
 import { createWorkspace, miniManifest, referenceRequest } from "../helpers/mini-fleet.mjs";
 import { presetAbs, presetManifest } from "../helpers/preset.mjs";
-import { createScenario, fixtureRepos } from "../s5/helpers/harness.mjs";
+import { createScenario, errorResult, fixtureRepos } from "../s5/helpers/harness.mjs";
 import { BashSandbox } from "./helpers/bash-runtime.mjs";
 
 const ACTIONS_LOCK = fs.readFileSync(fileURLToPath(new URL("../fixtures/actions-lock.json", import.meta.url)), "utf8");
@@ -286,6 +286,94 @@ test("AC11 runtime: the arguments that the step produces make the real command r
   assert.equal(data.projects.find((project) => project.projectKey === "node-app").driftAudit.schedule, "0 7 * * 3");
   assert.ok(scenario.workspace.read("instructions/node-app.md").startsWith("Instructions that the workflow hands over as a path.\n"));
   assert.equal(scenario.gh.calls("aw", "version").length >= 1, true, "the version gate ran the gh aw of the isolated install");
+});
+
+test("AC11 runtime: on a GitHub Actions runner, failing readiness checks report doctorStatus fail without failing the onboarding step, while local runs and reconciler failures stay fatal", async (t) => {
+  const preset = presetManifest();
+  const central = preset.projects.find((project) => project.projectKey === "orchestrator").repo;
+  const [owner] = central.split("/");
+  const upstream = `${owner}/node-app`;
+  const downstream = `${owner}/edge-ok`;
+  const manifestText = fs.readFileSync(presetAbs("sdlc.yaml"), "utf8");
+  const { text } = fleet(t);
+  const step = named(preSteps(text), RECORD);
+  const box = sandboxOf(t);
+  const stub = box.path("node_modules/ai-sdlc-factory/bin/sdlc-onboard.mjs");
+  fs.mkdirSync(path.dirname(stub), { recursive: true });
+  fs.writeFileSync(stub, 'import fs from "node:fs"; fs.writeFileSync(process.env.ARGV_OUT, JSON.stringify(process.argv.slice(2)));\n');
+  const out = path.join(box.root, "argv.json");
+  const recorded = box.run(step.run, {
+    INPUT_REPO: upstream,
+    INPUT_DOWNSTREAM: downstream,
+    INPUT_STRATEGY: "auto",
+    INPUT_WATCH_URL: "",
+    INPUT_SCHEDULE: "",
+    INPUT_MODE: "",
+    INPUT_INSTRUCTIONS: "",
+    INPUT_MANIFEST: "sdlc.yaml",
+    ARGV_OUT: forward(out),
+  });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const argv = JSON.parse(fs.readFileSync(out, "utf8"));
+
+  for (const [label, gh] of [
+    ["gh aw doctor exits 1", { validateExit: 0, doctorExit: 1 }],
+    ["gh aw validate exits 1", { validateExit: 1, doctorExit: 0 }],
+    ["both exit 1", { validateExit: 1, doctorExit: 1 }],
+  ]) {
+    const scenario = await createScenario({
+      workspace: { origin: `https://github.com/${central}.git`, manifest: manifestText },
+      fake: { repos: fixtureRepos({ [upstream]: "node-app", [downstream]: "edge-ok" }) },
+      gh,
+    });
+    t.after(() => scenario.cleanup());
+    const run = await scenario.onboard(argv, { env: scenario.env({ ...scenario.appCredentials(), GITHUB_ACTIONS: "true" }) });
+    assert.equal(run.code, 0, `${label}: runner readiness must not abort the onboarding step:\n${run.stderr}`);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.doctorStatus, "fail", `${label}: report still records doctorStatus fail`);
+    assert.deepEqual(
+      scenario.gh.log().map((entry) => entry.args.join(" ")).filter((line) => line.startsWith("aw ")),
+      ["aw version", "aw validate", "aw doctor"],
+      `${label}: both readiness commands still run in order`,
+    );
+    assert.match(run.stderr, /gh aw (validate|doctor) did not succeed \(exit 1\)/);
+    assert.match(run.stderr, /GitHub Actions/i);
+    const data = YAML.parse(scenario.workspace.read("sdlc.yaml"));
+    assert.deepEqual(data.projects.slice(-2).map((project) => project.projectKey), ["node-app", "edge-ok"], `${label}: manifest updates stay on disk`);
+    assert.equal(scenario.workspace.exists("instructions/node-app.md"), true, `${label}: instructions file stays on disk`);
+  }
+
+  // Negative controls: local runs (GITHUB_ACTIONS unset or "false") still exit 1 on doctor failure (AC42).
+  for (const flag of [undefined, "false"]) {
+    const scenario = await createScenario({
+      workspace: { origin: `https://github.com/${central}.git`, manifest: manifestText },
+      fake: { repos: fixtureRepos({ [upstream]: "node-app", [downstream]: "edge-ok" }) },
+      gh: { validateExit: 0, doctorExit: 1 },
+    });
+    t.after(() => scenario.cleanup());
+    const extra = flag === undefined ? scenario.appCredentials() : { ...scenario.appCredentials(), GITHUB_ACTIONS: flag };
+    const run = await scenario.onboard(argv, { env: scenario.env(extra) });
+    assert.equal(run.code, 1, `GITHUB_ACTIONS=${String(flag)} must preserve AC42 non-zero exit`);
+    assert.equal(JSON.parse(run.stdout).doctorStatus, "fail");
+  }
+
+  // Negative control: a reconciler failure on the Actions runner is still fatal and rolls back every file.
+  const failedReconcile = await createScenario({
+    workspace: { origin: `https://github.com/${central}.git`, manifest: manifestText },
+    fake: { repos: fixtureRepos({ [upstream]: "node-app", [downstream]: "edge-ok" }) },
+    gh: { validateExit: 0, doctorExit: 1 },
+    reconcile: () => errorResult(["compile refused"]),
+  });
+  t.after(() => failedReconcile.cleanup());
+  const run = await failedReconcile.onboard(argv, { env: failedReconcile.env({ ...failedReconcile.appCredentials(), GITHUB_ACTIONS: "true" }) });
+  assert.notEqual(run.code, 0, "reconciler refusal stays fatal on the runner");
+  assert.equal(failedReconcile.workspace.read("sdlc.yaml"), manifestText, "sdlc.yaml was rolled back");
+  assert.equal(failedReconcile.workspace.exists("instructions/node-app.md"), false, "instructions file was rolled back");
+  assert.deepEqual(
+    failedReconcile.gh.log().map((entry) => entry.args.join(" ")).filter((line) => line.startsWith("aw ")),
+    ["aw version"],
+    "readiness does not run after a failed reconcile",
+  );
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
