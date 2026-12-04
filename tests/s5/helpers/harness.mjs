@@ -46,6 +46,7 @@ const CREDENTIAL_VARIABLES = [
   "GEMINI_API_KEY",
   "GH_AW_BIN",
   "SDLC_BOOTSTRAP_NO_OPEN_BROWSER",
+  "GITHUB_ACTIONS",
 ];
 
 /** The host environment without any GitHub credential or CLI override, plus `extra`. */
