@@ -382,6 +382,47 @@ test("AC13 runtime: the comments of the issue are read to their end: a run that 
   assert.ok(absent.comments().at(-1).body.includes(urlOf(2002)));
 });
 
+test("AC13 runtime: exactly one full page of comments ends on an empty page, and the next run is recorded once without changing the existing thread", async (t) => {
+  // An open failure issue has exactly 100 human comments when an install fails. The empty page after them is a real REST pagination boundary, not a missing issue.
+  const [issue] = await factoryRecords(AI, [1000]);
+  const comments = Array.from({ length: 100 }, (_, index) => `Investigation note ${index + 1}: checking the factory install.`);
+  const world = createFallbackWorld(t);
+  world.seed([{ ...issue, comments }]);
+  const before = world.comments();
+  const run = failing(world, { job: "finalize_poll_state", run: 2001 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(world.issues().length, 1);
+  assert.equal(world.issues()[0].body, issue.body, "the first failure and its reason survive");
+  assert.deepEqual(world.comments().slice(0, 100), before, "the existing thread survives byte for byte");
+  assert.equal(world.comments().length, 101);
+  assert.ok(world.comments()[100].body.includes(`| Run | ${urlOf(2001)} |`));
+  assert.deepEqual(pagesOf(world), ["GET issues p1", `GET issues/${issue.number}/comments p1`, `GET issues/${issue.number}/comments p2`, `POST issues/${issue.number}/comments`]);
+
+  const recorded = world.comments();
+  const again = failing(world, { job: "escalate_failure", run: 2001, attempt: 2 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(world.comments(), recorded, "the record on the formerly empty page prevents a second write");
+  assert.equal(world.issues()[0].body, issue.body);
+  assert.deepEqual(pagesOf(world).slice(4), ["GET issues p1", `GET issues/${issue.number}/comments p1`, `GET issues/${issue.number}/comments p2`]);
+});
+
+test("AC13 runtime: a 403 after a readable first comments page fails closed without rewriting the issue or appending a duplicate record", async (t) => {
+  // The token loses access, or GitHub refuses a later request. The script must not treat a partially read thread as proof that the run was not already recorded.
+  const [issue] = await factoryRecords(AI, [1000, 2001]);
+  const comments = [...Array.from({ length: 100 }, (_, index) => `Investigation note ${index + 1}.`), ...issue.comments];
+  const world = createFallbackWorld(t);
+  world.seed([{ ...issue, comments }]);
+  const beforeIssues = world.issues();
+  const beforeComments = world.comments();
+  const run = failing(world, { run: 2001, fail: "comments:2" });
+  assert.notEqual(run.status, 0, "an unread second page cannot be treated as an empty page");
+  assert.match(run.stderr, /HTTP 403/);
+  assert.deepEqual(world.issues(), beforeIssues);
+  assert.deepEqual(world.comments(), beforeComments, "the run already exists on the unread page and must not be recorded again");
+  assert.deepEqual(pagesOf(world), ["GET issues p1", `GET issues/${issue.number}/comments p1`, `GET issues/${issue.number}/comments p2`]);
+  assert.equal(world.calls().some((call) => call.method !== "GET"), false, "no write follows a partial read");
+});
+
 test("AC13 runtime: the issue of another workflow or of another downstream repository is another issue, and a mechanical edge has its own", (t) => {
   const world = createFallbackWorld(t);
   assert.equal(failing(world, { spec: AI, run: 1 }).status, 0);

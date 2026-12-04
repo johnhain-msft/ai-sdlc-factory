@@ -261,7 +261,7 @@ test("AC12 runtime: the body is one that the factory's own escalation script rea
 
 test("AC12 runtime: it runs with nothing of the toolchain: no node, no npm, no git, and no node_modules", (t) => {
   const world = createFallbackWorld(t);
-  const probe = world.run({ run: 'for tool in node npm npx; do if command -v "$tool" >/dev/null 2>&1; then echo "$tool is there"; fi; done; command -v gh >/dev/null && command -v jq >/dev/null && echo "gh and jq"' }, {});
+  const probe = world.run({ run: 'for tool in node npm npx git; do if command -v "$tool" >/dev/null 2>&1; then echo "$tool is there"; fi; done; command -v gh >/dev/null && command -v jq >/dev/null && echo "gh and jq"' }, {});
   assert.equal(probe.status, 0, probe.stderr);
   assert.equal(probe.stdout.trim(), "gh and jq");
   assert.equal(fs.existsSync(path.join(world.box.work, "node_modules")), false);

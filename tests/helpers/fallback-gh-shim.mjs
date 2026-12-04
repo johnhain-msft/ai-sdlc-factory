@@ -6,8 +6,8 @@
 //   gh api -X PATCH repos/<owner>/<repo>/issues/<number> -f body=...                         replaces the body of an issue
 //   gh api "repos/<owner>/<repo>/issues/<number>/comments?per_page=<n>&page=<p>"             the comments of an issue, oldest first, one page
 //   gh api -X POST  repos/<owner>/<repo>/issues/<number>/comments -f body=...                adds a comment to an issue
-// Every call is recorded in the store (`calls`), with the token that it carried. GH_FAKE_FAIL names a request that answers 403 (list, create, update, comments or comment);
-// anything else that is asked for exits 3, so that a script that calls something unexpected cannot go unnoticed.
+// Every call is recorded in the store (`calls`), with the token that it carried. GH_FAKE_FAIL names a request that answers 403 (list, create, update, comments or comment),
+// optionally followed by `:<page>` to fail a particular page of a list; anything else that is asked for exits 3, so that an unexpected call cannot go unnoticed.
 import fs from "node:fs";
 
 const storeFile = process.env.GH_FAKE_STORE;
@@ -58,7 +58,7 @@ const kind =
             ? "comment"
             : null;
 if (kind === null) refuse(`fake gh: unsupported request: ${method} ${pathPart}`, 3);
-if (process.env.GH_FAKE_FAIL === kind) refuse(`gh: Resource not accessible by integration (HTTP 403)`, 1);
+if (process.env.GH_FAKE_FAIL === kind || (params.page !== undefined && process.env.GH_FAKE_FAIL === `${kind}:${params.page}`)) refuse(`gh: Resource not accessible by integration (HTTP 403)`, 1);
 store.comments ??= [];
 store.nextComment ??= 1;
 
