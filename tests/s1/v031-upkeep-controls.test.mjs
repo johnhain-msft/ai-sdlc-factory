@@ -43,9 +43,9 @@ const fm = (files, id) => frontmatterOf(files.get(`${W}/${id}.md`));
 // 1. Per-project driftAudit.protectedFilesExclude & sdlc-onboard isolation
 // ---------------------------------------------------------------------------------------------------------------------
 
-test("v0.3.1 schema: driftAudit.protectedFilesExclude accepts dot-folder prefixes and rejects path traversal", () => {
+test("v0.3.1 schema: driftAudit.protectedFilesExclude accepts rooted globs and single-segment dot-folder prefixes and rejects path traversal", () => {
   const ok = miniManifest();
-  ok.projects[0].driftAudit.protectedFilesExclude = [".github/agents/", ".github/skills/", ".github/prompts/", "README.md", "/pyproject.toml"];
+  ok.projects[0].driftAudit.protectedFilesExclude = ["/.github/agents/**", "/.github/skills/**", "/.github/prompts/**", ".agents/", "README.md", "/pyproject.toml"];
   assert.equal(validate(ok), true, JSON.stringify(validate.errors));
 
   for (const bad of ["../secret.txt", "a b", ""]) {
@@ -58,14 +58,14 @@ test("v0.3.1 schema: driftAudit.protectedFilesExclude accepts dot-folder prefixe
 test("v0.3.1 render: driftAudit.protectedFilesExclude merges with top-level excludes on that project's drift and implement workflows only, never leaking to aw.json, sdlc-onboard, other projects or cascades", (t) => {
   const { files } = rendered(t, (manifest) => {
     manifest.protectedFilesExclude = ["README.md"];
-    manifest.projects[0].driftAudit.protectedFilesExclude = [".github/skills/", ".github/agents/", "README.md"];
+    manifest.projects[0].driftAudit.protectedFilesExclude = ["/.github/skills/**", "/.github/agents/**", "README.md"];
   });
 
   assert.deepEqual(JSON.parse(files.get(`${W}/aw.json`)), { strict: true, protected_files: { exclude: ["README.md"] } }, "aw.json carries only top-level excludes");
   for (const id of ["drift-docs-site", "implement-docs-site"]) {
     assert.deepEqual(
       fm(files, id)["safe-outputs"]["create-pull-request"]["protected-files"],
-      { policy: "blocked", exclude: [".github/agents/", ".github/skills/", "README.md"] },
+      { policy: "blocked", exclude: ["/.github/agents/**", "/.github/skills/**", "README.md"] },
       `${id}: merged, deduplicated and sorted`,
     );
   }
@@ -86,21 +86,51 @@ test("v0.3.1 render: driftAudit.protectedFilesExclude merges with top-level excl
   assert.deepEqual(onboardPr["allowed-files"], ["*.yaml", "*.yml", "instructions/**"], "sdlc-onboard restricts PRs to manifest YAML and instructions/**");
 });
 
-test("v0.3.1 render: sdlc-onboard includes a nested manifestPath in allowed-files when manifest lives in a subdirectory", (t) => {
+test("v0.3.1 render: sdlc-onboard includes a nested manifestPath and existing non-instructions/ instructionsFile paths in allowed-files", (t) => {
   const work = createWorkspace(t, {
     files: {
-      "ops/fleet.yaml": fs.readFileSync(fileURLToPath(new URL("../fixtures/gate-fleet/sdlc.yaml", import.meta.url)), "utf8"),
+      "docs/upkeep/docs-site.md": "# Custom instructions location\n",
+      "ops/fleet.yaml": fs
+        .readFileSync(fileURLToPath(new URL("../fixtures/gate-fleet/sdlc.yaml", import.meta.url)), "utf8")
+        .replace("instructionsFile: null", "instructionsFile: docs/upkeep/docs-site.md"),
     },
   });
   const result = renderFleet(referenceRequest({ manifestPath: "ops/fleet.yaml" }), { cwd: work.dir });
   assert.equal(result.ok, true, JSON.stringify(result.result));
   const onboardPr = fm(result.files, "sdlc-onboard")["safe-outputs"]["create-pull-request"];
-  assert.deepEqual(onboardPr["allowed-files"], ["*.yaml", "*.yml", "instructions/**", "ops/fleet.yaml"]);
+  assert.deepEqual(onboardPr["allowed-files"], ["*.yaml", "*.yml", "docs/upkeep/docs-site.md", "instructions/**", "ops/fleet.yaml"]);
   assert.deepEqual(onboardPr["protected-files"], { policy: "blocked", exclude: [] });
 });
 
-test("v0.3.1 semantics: protectedFilesExclude at root, project or edge refuses .github/workflows and bare .github", (t) => {
-  for (const bad of [".github/workflows", ".github/workflows/", ".github/workflows/ci.yml", "/.github/workflows/", ".GITHUB/WORKFLOWS/", ".github", ".github/", "/.github"]) {
+test("v0.3.1 semantics: protectedFilesExclude refuses .github/workflows, bare .github, and equivalent glob bypasses, and rejects unrooted nested dot-folder prefixes", (t) => {
+  const workflowBypasses = [
+    ".github/workflows",
+    ".github/workflows/",
+    ".github/workflows/ci.yml",
+    "/.github/workflows/",
+    "/.github/workflows/**",
+    "/.github/workflows/custom.txt",
+    ".GITHUB/WORKFLOWS/",
+    ".github",
+    ".github/",
+    "/.github",
+    "/.github/",
+    "/.github/**",
+    "/.github/**/*",
+    "/.github/*/**",
+    "/.github/*/*.yml",
+    "/.github/*/deploy.yml",
+    "/.github/w*/*",
+    "/.github/work**",
+    "/.github//workflows/ci.yml",
+    "/.*/workflows/*",
+    "/.*/**",
+    "/**",
+    "/**/*.yml",
+    "/**/deploy.yml",
+    "/*/**",
+  ];
+  for (const bad of workflowBypasses) {
     for (const [label, mutator] of [
       ["root", (m) => (m.protectedFilesExclude = [bad])],
       ["project", (m) => (m.projects[0].driftAudit.protectedFilesExclude = [bad])],
@@ -113,13 +143,23 @@ test("v0.3.1 semantics: protectedFilesExclude at root, project or edge refuses .
       );
     }
   }
-  // Specific non-workflow dot-subfolders remain valid.
+
+  // Unrooted multi-segment dot-folder prefixes (e.g. .github/agents/) silently match nothing in gh-aw v1.2.2; refuse with actionable hint.
+  for (const broken of [".github/agents/", ".github/skills/", ".github/prompts/", ".vscode/settings/"]) {
+    const errors = refused(t, (m) => (m.projects[0].driftAudit.protectedFilesExclude = [broken]));
+    assert.ok(
+      errors.some((error) => error.startsWith("protected-files-dot-folder-prefix: ") && error.includes(`'/${broken.replace(/\/+$/, "")}/**'`)),
+      `'${broken}': expected protected-files-dot-folder-prefix with rooted-glob suggestion, got ${JSON.stringify(errors)}`,
+    );
+  }
+
+  // Rooted non-workflow dot-subfolder globs and single-segment non-.github dot-folders remain valid.
   const { files } = rendered(t, (m) => {
-    m.projects[0].driftAudit.protectedFilesExclude = [".github/agents/", ".github/skills/", ".github/prompts/"];
+    m.projects[0].driftAudit.protectedFilesExclude = ["/.github/agents/**", "/.github/skills/**", "/.github/prompts/**", ".agents/"];
   });
   assert.deepEqual(
     fm(files, "drift-docs-site")["safe-outputs"]["create-pull-request"]["protected-files"].exclude,
-    [".github/agents/", ".github/prompts/", ".github/skills/"],
+    [".agents/", "/.github/agents/**", "/.github/prompts/**", "/.github/skills/**"],
   );
 });
 
@@ -300,18 +340,52 @@ test("v0.3.1 runtime: drift and implement factory install preserves pre-installe
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 5. Real gh-aw v1.2.2 strict compile verification (SDLC_REAL_GH_AW=1)
+// 5. Real gh-aw v1.2.2 strict compile & compiled-handler effect verification (SDLC_REAL_GH_AW=1)
 // ---------------------------------------------------------------------------------------------------------------------
 
-test("SDLC_REAL_GH_AW=1: detectionModel, per-project dot-folder protectedFilesExclude, and isolated sdlc-onboard compile under gh-aw v1.2.2 strict mode", { skip: SKIP_REAL_GH_AW, timeout: 5 * 60 * 1000 }, async (t) => {
+/** Mirrors github/gh-aw@v1.2.2 actions/setup/js/manifest_file_helpers.cjs checkFileProtectionPostApply() on a compiled handler config. */
+function evalGhAwProtection(actualFiles, config) {
+  const toRegex = (pattern) =>
+    new RegExp(
+      `^${pattern
+        .replace(/\\/g, "\\\\")
+        .replace(/\./g, "\\.")
+        .replace(/[+?^${}()|[\]]/g, "\\$&")
+        .replace(/\*\*|\*/g, (tok) => (tok === "**" ? ".*" : "[^/]*"))}$`,
+    );
+  const allowed = Array.isArray(config.allowed_files) ? config.allowed_files : [];
+  if (allowed.length > 0) {
+    const res = allowed.map(toRegex);
+    const disallowed = actualFiles.filter((file) => !res.some((re) => re.test(file)));
+    if (disallowed.length > 0) return { action: "deny", source: "allowlist", files: disallowed };
+  }
+  if (config.protected_files_policy === "allowed") return { action: "allow" };
+  const pathExcludes = (Array.isArray(config.protected_files_path_exclude) ? config.protected_files_path_exclude : []).map(toRegex);
+  const filesToCheck = actualFiles.filter((file) => !pathExcludes.some((re) => re.test(file)));
+  const manifestFiles = Array.isArray(config.protected_files) ? config.protected_files : [];
+  const prefixes = Array.isArray(config.protected_path_prefixes) ? config.protected_path_prefixes : [];
+  const dotExcludes = new Set((Array.isArray(config.protected_dot_folder_excludes) ? config.protected_dot_folder_excludes : []).map((e) => e.replace(/\/+$/, "")).filter(Boolean));
+  const blocked = [];
+  for (const file of filesToCheck) {
+    const base = file.split("/").pop() || "";
+    if (manifestFiles.includes(base) || manifestFiles.includes(file)) blocked.push(file);
+    else if (prefixes.some((p) => file.startsWith(p))) blocked.push(file);
+    else if (config.protect_top_level_dot_folders && file.startsWith(".") && file.includes("/") && !dotExcludes.has(file.split("/")[0])) blocked.push(file);
+  }
+  return blocked.length > 0 ? { action: "deny", source: "protected", files: blocked } : { action: "allow" };
+}
+
+test("SDLC_REAL_GH_AW=1: detectionModel, rooted per-project dot-folder excludes, and isolated sdlc-onboard compile and enforce protection under gh-aw v1.2.2", { skip: SKIP_REAL_GH_AW, timeout: 5 * 60 * 1000 }, async (t) => {
   assertGhAwAtLeast("1.2.2");
   const work = createWorkspace(t, {
+    files: { "docs/upkeep/docs-site.md": "# Custom instructions\n" },
     mutate: (manifest) => {
       manifest.protectedFilesExclude = ["README.md", "package.json"];
       manifest.detectionModel = "detection";
       manifest.budgets = { maxAiCredits: 2000, maxDailyAiCredits: 10000, detectionMaxAiCredits: 400 };
+      manifest.projects[0].driftAudit.instructionsFile = "docs/upkeep/docs-site.md";
       manifest.projects[0].driftAudit.model = "opus";
-      manifest.projects[0].driftAudit.protectedFilesExclude = [".github/agents/", ".github/skills/", ".github/prompts/"];
+      manifest.projects[0].driftAudit.protectedFilesExclude = ["/.github/agents/**", "/.github/skills/**", "/.github/prompts/**"];
       manifest.dependencyEdges[1].model = "opus";
     },
   });
@@ -324,16 +398,35 @@ test("SDLC_REAL_GH_AW=1: detectionModel, per-project dot-folder protectedFilesEx
   assert.equal(outcome.status, "ok", JSON.stringify(outcome.validationResults));
   assert.deepEqual(outcome.validationResults.filter((entry) => entry.valid !== true), []);
 
-  const driftLockText = fs.readFileSync(path.join(work.dir, W, "drift-docs-site.lock.yml"), "utf8");
-  assert.match(driftLockText, /COPILOT_MODEL: opus/, "agent job runs opus");
-  assert.match(driftLockText, /COPILOT_MODEL: detection/, "detection job runs detection alias instead of inheriting opus");
-  const driftSafeOut = YAML.parse(driftLockText).jobs.safe_outputs;
-  const driftHandler = JSON.parse(driftSafeOut.steps.find((s) => s.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG).env.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
-  assert.deepEqual([...driftHandler.create_pull_request.protected_dot_folder_excludes].sort(), [".github/agents/", ".github/prompts/", ".github/skills/"]);
-  assert.equal(driftHandler.create_pull_request.protect_top_level_dot_folders, true);
+  const readPrConfig = (lockName) => {
+    const lockText = fs.readFileSync(path.join(work.dir, W, lockName), "utf8");
+    const safeOut = YAML.parse(lockText).jobs.safe_outputs;
+    return {
+      lockText,
+      pr: JSON.parse(safeOut.steps.find((s) => s.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG).env.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG).create_pull_request,
+    };
+  };
 
-  const onboardLockText = fs.readFileSync(path.join(work.dir, W, "sdlc-onboard.lock.yml"), "utf8");
-  const onboardSafeOut = YAML.parse(onboardLockText).jobs.safe_outputs;
-  const onboardHandler = JSON.parse(onboardSafeOut.steps.find((s) => s.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG).env.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
-  assert.deepEqual(onboardHandler.create_pull_request.allowed_files, ["*.yaml", "*.yml", "instructions/**"], "sdlc-onboard enforces allowed_files even when aw.json excludes package.json");
+  const drift = readPrConfig("drift-docs-site.lock.yml");
+  assert.match(drift.lockText, /COPILOT_MODEL: opus/, "agent job runs opus");
+  assert.match(drift.lockText, /COPILOT_MODEL: detection/, "detection job runs detection alias instead of inheriting opus");
+  assert.equal(drift.pr.protect_top_level_dot_folders, true);
+  assert.deepEqual(
+    evalGhAwProtection([".github/agents/reviewer.agent.md", ".github/skills/audit/SKILL.md", ".github/prompts/run.prompt.md", "package.json"], drift.pr),
+    { action: "allow" },
+    "rooted excludes allow .github/{agents,skills,prompts} and top-level package.json at runtime",
+  );
+  for (const denied of [".github/workflows/ci.yml", ".github/CODEOWNERS", ".github/dependabot.yml"]) {
+    assert.equal(evalGhAwProtection([denied], drift.pr).action, "deny", `${denied} remains blocked at runtime`);
+  }
+
+  // Other project must NOT inherit docs-site's per-project excludes.
+  const otherDrift = readPrConfig("drift-lab-content.lock.yml");
+  assert.equal(evalGhAwProtection([".github/agents/reviewer.agent.md"], otherDrift.pr).action, "deny", "other project still blocks .github/agents/**");
+
+  // sdlc-onboard keeps package.json blocked via allowed_files while permitting existing custom instructionsFile.
+  const onboard = readPrConfig("sdlc-onboard.lock.yml");
+  assert.deepEqual(onboard.pr.allowed_files, ["*.yaml", "*.yml", "docs/upkeep/docs-site.md", "instructions/**"]);
+  assert.equal(evalGhAwProtection(["package.json"], onboard.pr).action, "deny", "sdlc-onboard blocks package.json even when aw.json excludes it");
+  assert.deepEqual(evalGhAwProtection(["sdlc.yaml", "instructions/new.md", "docs/upkeep/docs-site.md"], onboard.pr), { action: "allow" });
 });

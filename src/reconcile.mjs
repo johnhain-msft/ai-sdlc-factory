@@ -749,12 +749,42 @@ function validateSemantics(manifest, request, context) {
     }
   });
 
+  // Convert a gh-aw path glob to a RegExp matching actions/setup/js/glob_pattern_helpers.cjs (case-insensitive for defense-in-depth).
+  const globToRegex = (pattern) => {
+    const escaped = pattern
+      .replace(/\\/g, "\\\\")
+      .replace(/\./g, "\\.")
+      .replace(/[+?^${}()|[\]]/g, "\\$&")
+      .replace(/\*\*|\*/g, (token) => (token === "**" ? ".*" : "[^/]*"));
+    return new RegExp(`^${escaped}$`, "i");
+  };
   // Protected-files exclusions must never expose .github/workflows or the entire .github/ folder (allow-workflows is forbidden, AC65).
-  const forbidsProtectedWorkflow = (entry) => /^\/?\.github(?:\/(?:workflows(?:\/.*)?|\*\*?\/?))?\/?$/i.test(entry);
+  const forbidsProtectedWorkflow = (entry) => {
+    const stripped = entry.replace(/^\/+/, "").replace(/\/+$/, "");
+    if (stripped === "") return true;
+    const parts = stripped.replace(/\/+/g, "/").split("/").filter((part) => part !== ".");
+    if (parts.length === 0) return true;
+    const head = globToRegex(parts[0]);
+    if (parts.length === 1) {
+      return head.test(".github") || head.test(".github/workflows") || head.test(".github/workflows/ci.yml");
+    }
+    if (head.test(".github/workflows") || head.test(".github/workflows/ci.yml")) return true;
+    if (head.test(".github")) {
+      const second = globToRegex(parts[1]);
+      if (second.test("workflows") || second.test("workflows/ci.yml")) return true;
+    }
+    return false;
+  };
+  // gh-aw v1.2.2 compiles unrooted trailing-slash dot-folder entries into protected_dot_folder_excludes and matches only the
+  // first path segment (e.g. ".github"), so multi-segment prefixes like ".github/agents/" silently match nothing at runtime.
+  const isNestedDotFolderPrefix = (entry) => !entry.startsWith("/") && /^\.[^/]+\/.+\/$/.test(entry);
   const checkProtectedExcludes = (list, where) => {
     (list ?? []).forEach((entry, position) => {
       if (forbidsProtectedWorkflow(entry)) {
-        errors.push(rule("protected-files-workflow-path", `${where}/${position}: '${entry}' would expose .github/workflows; exclude specific subdirectories such as .github/skills/ instead`));
+        errors.push(rule("protected-files-workflow-path", `${where}/${position}: '${entry}' would expose .github/workflows; exclude specific subdirectories with a rooted glob such as '/.github/skills/**' instead`));
+      } else if (isNestedDotFolderPrefix(entry)) {
+        const suggested = `/${entry.replace(/\/+$/, "")}/**`;
+        errors.push(rule("protected-files-dot-folder-prefix", `${where}/${position}: '${entry}' has no effect in gh-aw because unrooted dot-folder prefixes match only the top-level directory segment; use the rooted glob '${suggested}' instead`));
       }
     });
   };
@@ -2952,9 +2982,18 @@ function onboardRunStep(ctx) {
 function renderOnboard(ctx) {
   // the fleet's own blocks: the onboarding workflow belongs to no project or edge (SPEC-07 AC9)
   const finops = finopsOf(ctx);
-  // Restrict onboarding PRs strictly to manifest YAML and instructions/**, and never inherit fleet drift protectedFilesExclude
-  // (which could otherwise weaken protection on package.json / package-lock.json in the central orchestrator repo).
-  const allowedFiles = uniqueSorted([...(ctx.manifestPath.includes("/") ? [ctx.manifestPath] : []), "*.yaml", "*.yml", "instructions/**"]);
+  // Restrict onboarding PRs strictly to manifest YAML, instructions/**, and any existing project's custom instructionsFile,
+  // so top-level protectedFilesExclude entries written to aw.json cannot open package.json or unrelated files to onboarding PRs.
+  const existingInstructionFiles = (ctx.manifest.projects ?? [])
+    .map((project) => project.driftAudit?.instructionsFile)
+    .filter((file) => typeof file === "string" && file.length > 0 && !file.startsWith("instructions/"));
+  const allowedFiles = uniqueSorted([
+    ...(ctx.manifestPath.includes("/") ? [ctx.manifestPath] : []),
+    ...existingInstructionFiles,
+    "*.yaml",
+    "*.yml",
+    "instructions/**",
+  ]);
   const frontmatter = {
     on: { workflow_dispatch: { inputs: inputsOf(ONBOARD_INPUTS, ONBOARD_DESCRIPTIONS) }, ...(ctx.bot ? { bots: [ctx.bot] } : {}) },
     concurrency: { group: ONBOARD_ID, "cancel-in-progress": false },

@@ -67,7 +67,7 @@ projects:
       reviewers: [example-reviewer]
       changePolicy: corrections-and-additions
       model: opus
-      protectedFilesExclude: [.github/agents/]
+      protectedFilesExclude: ["/.github/agents/**"]
       budgets:
         maxDailyAiCredits: 20000
   - projectKey: lab-content
@@ -239,7 +239,7 @@ The scheduled upkeep of a project. Enabling it renders two workflows: `drift-<pr
 | `projects[].driftAudit.changePolicy` | enum: `corrections-only`, `corrections-and-additions`, `judgement-and-flag` | no | `corrections-only` | Which changes the drift and implementation agents make themselves, and which they leave for a human. It works within your registration instructions and never widens them. See [change policies](#change-policies). Example: `corrections-and-additions`. |
 | `projects[].driftAudit.model` | string | no | — | The model of the agent of both workflows, rendered as the `model` of the gh-aw engine: 1 to 128 characters, letters, digits and `._/:=-`, starting with a letter or a digit. The schema only bounds the characters: gh-aw checks the identifier itself when it compiles, and refuses one that it does not accept (a `:` in a plain model name, for example). The implementation workflow takes the model of its drift workflow. Absent: the engine chooses. Example: `opus`. |
 | `projects[].driftAudit.detectionModel` | string | no | — | Threat-detection model for this project's drift and implementation workflows, overriding top-level `detectionModel`, with the same form as `projects[].driftAudit.model`. Absent: inherits top-level `detectionModel`. Example: `detection`. |
-| `projects[].driftAudit.protectedFilesExclude` | array of string | no | `[]` | Additional files or protected dot-folder prefixes (such as `.github/agents/`, `.github/skills/`, `.github/prompts/`) that this project's drift and implementation pull requests may change although gh-aw's protected-files policy would block them. Merged with top-level `protectedFilesExclude` for this project only and never written to `aw.json` or `sdlc-onboard`. Paths exposing `.github/workflows` or bare `.github` are refused. Example: `[".github/agents/"]`. |
+| `projects[].driftAudit.protectedFilesExclude` | array of string | no | `[]` | Additional files or rooted globs (such as `/.github/agents/**`, `/.github/skills/**`, `/.github/prompts/**`) that this project's drift and implementation pull requests may change although gh-aw's protected-files policy would block them. Merged with top-level `protectedFilesExclude` for this project only and never written to `aw.json` or `sdlc-onboard`. Paths exposing `.github/workflows` or bare `.github`, and unrooted multi-segment dot-folder prefixes such as `.github/agents/` (which gh-aw matches only against the first path segment), are refused. Example: `["/.github/agents/**"]`. |
 | `projects[].driftAudit.observability` | object | no | — | OpenTelemetry export of this project's drift and implementation workflows. It has the keys of the top-level `observability` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
 | `projects[].driftAudit.budgets` | object | no | — | AI-credit guardrails of this project's drift and implementation workflows. It has the keys of the top-level `budgets` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
 
@@ -477,4 +477,5 @@ The reconciler also refuses a manifest for these reasons. The rule id is the tex
 | `observability-endpoint-invalid` | an `observability.otlp.endpoint`, at the top level, of a project or of an edge, is not an absolute `http://` or `https://` URL, embeds credentials, or has no hostname that the network allowlist can name (a wildcard, an IP address). |
 | `manifest-expression-opener` | a string contains `${{`. |
 | `manifest-path-invalid` | the manifest is outside the repository, or its path cannot be passed to a workflow step. |
-| `protected-files-workflow-path` | a `protectedFilesExclude` entry (at the top level, in `projects[].driftAudit`, or in `dependencyEdges[]`) names `.github/workflows` or bare `.github` / `.github/*`. |
+| `protected-files-workflow-path` | a `protectedFilesExclude` entry (at the top level, in `projects[].driftAudit`, or in `dependencyEdges[]`) could match `.github/workflows` or bare `.github` (including glob forms such as `/.github/**`, `/.github/*/**`, `/.github/w*/*`, or `/**`). |
+| `protected-files-dot-folder-prefix` | an unrooted `protectedFilesExclude` entry is a multi-segment dot-folder prefix such as `.github/agents/` (gh-aw matches unrooted dot-folder prefixes against the top-level directory segment only, so it has no effect; use a rooted glob such as `/.github/agents/**`). |
