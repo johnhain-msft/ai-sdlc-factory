@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { routerOf, routerSteps, stepsOf, workflowsOf } from "./helpers/rendered.mjs";
-import { renderFleet } from "../src/reconcile.mjs";
+import { PRESERVE_SDK_NPM_CI, renderFleet } from "../src/reconcile.mjs";
 import { createWorkspace, referenceRequest } from "./helpers/mini-fleet.mjs";
 
 const VARIANTS = {
@@ -54,7 +54,7 @@ test("the factory token appears only in the environment of the install step, and
     for (const [key, value] of Object.entries(step.env)) {
       if (String(value).includes("factory_token")) assert.match(key, /^GIT_CONFIG_KEY_[0-9]$/, `${file} ${where}: ${key}`);
     }
-    assert.equal(step.run, "npm ci --ignore-scripts");
+    assert.ok(step.run === "npm ci --ignore-scripts" || step.run === PRESERVE_SDK_NPM_CI, `${file} ${where}: unexpected install run`);
   }
   for (const { file, where, step } of steps) {
     const text = typeof step.run === "string" ? step.run : "";

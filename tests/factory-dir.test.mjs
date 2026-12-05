@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import YAML from "yaml";
 import { bodyOf, frontmatterOf, named, routerOf, routerSteps, stepsOf, workflowsOf } from "./helpers/rendered.mjs";
-import { checkRendered, renderFleet } from "../src/reconcile.mjs";
+import { checkRendered, PRESERVE_SDK_NPM_CI, renderFleet } from "../src/reconcile.mjs";
 import { createWorkspace, miniManifest, referenceRequest } from "./helpers/mini-fleet.mjs";
 
 const FACTORY = { package: "ai-sdlc-factory", source: "github:example-org/ai-sdlc-factory", private: true };
@@ -59,7 +59,9 @@ const INSTALL_PRIVATE = {
   },
   run: "npm ci --ignore-scripts",
 };
+const INSTALL_PRIVATE_SDK = { ...INSTALL_PRIVATE, run: PRESERVE_SDK_NPM_CI };
 const INSTALL_PUBLIC = { run: "npm ci --ignore-scripts" };
+const INSTALL_PUBLIC_SDK = { run: PRESERVE_SDK_NPM_CI };
 const SPARSE_FACTORY = { "sparse-checkout": "/package.json\n/package-lock.json\n/sdlc.yaml", "sparse-checkout-cone-mode": false, "persist-credentials": false };
 
 const sameSteps = (actual, expected, label) => {
@@ -188,7 +190,10 @@ test("private: the agent jobs that run an engine script install it first (the on
   const { files } = render(t, { mutate: withFactory(FACTORY) });
   for (const workflow of workflowsOf(files)) {
     const pre = workflow.fm["pre-agent-steps"] ?? [];
-    if (/^(drift|implement)-/.test(workflow.id) || workflow.id === "cascade-ai-lab-to-hub" || workflow.id === "sdlc-onboard") {
+    if (/^(drift|implement)-/.test(workflow.id)) {
+      sameSteps(pre.slice(0, 2), [TOKEN_STEP, INSTALL_PRIVATE_SDK], `${workflow.id} pre-agent-steps`);
+      assert.equal(pre.filter((step) => step.id === "factory_token").length, 1);
+    } else if (workflow.id === "cascade-ai-lab-to-hub" || workflow.id === "sdlc-onboard") {
       sameSteps(pre.slice(0, 2), [TOKEN_STEP, INSTALL_PRIVATE], `${workflow.id} pre-agent-steps`);
       assert.equal(pre.filter((step) => step.id === "factory_token").length, 1);
     } else {
@@ -219,16 +224,17 @@ test("a mechanical cascade whose commands name <factory> installs it in the agen
   assert.equal(JSON.stringify(plain["pre-agent-steps"]).includes("npm ci"), false);
 });
 
-test("public: the token step and the rewrites go, the install step is the plain npm ci, and nothing else moves", (t) => {
+test("public: the token step and the rewrites go, the install step is the plain npm ci (or SDK-preserving variant), and nothing else moves", (t) => {
   const priv = render(t, { mutate: withFactory(FACTORY) });
   const pub = render(t, { mutate: withFactory({ ...FACTORY, private: false }) });
   const route = routerOf(pub.files).jobs.route.steps;
   sameSteps(route.slice(0, 2), [{ uses: "actions/checkout@v4", with: { "persist-credentials": false } }, INSTALL_PUBLIC], "router");
   for (const workflow of workflowsOf(pub.files)) {
-    if (/^(drift|implement)-/.test(workflow.id) || workflow.id === "cascade-ai-lab-to-hub") assert.deepEqual(workflow.fm["pre-agent-steps"][0], INSTALL_PUBLIC, workflow.id);
+    if (/^(drift|implement)-/.test(workflow.id)) assert.deepEqual(workflow.fm["pre-agent-steps"][0], INSTALL_PUBLIC_SDK, workflow.id);
+    else if (workflow.id === "cascade-ai-lab-to-hub") assert.deepEqual(workflow.fm["pre-agent-steps"][0], INSTALL_PUBLIC, workflow.id);
   }
-  // the private render, without the token steps and with the install steps reduced to the plain one, is the public render
-  const strip = (steps) => steps.filter((step) => step.id !== "factory_token").map((step) => (step.name === "Install the factory" ? INSTALL_PUBLIC : step));
+  // the private render, without the token steps and with the install steps reduced to their public form, is the public render
+  const strip = (steps) => steps.filter((step) => step.id !== "factory_token").map((step) => (step.name === "Install the factory" ? { run: step.run } : step));
   for (const workflow of workflowsOf(priv.files)) {
     const expected = structuredClone(workflow.fm);
     for (const key of ["pre-agent-steps"]) if (expected[key]) expected[key] = strip(expected[key]);

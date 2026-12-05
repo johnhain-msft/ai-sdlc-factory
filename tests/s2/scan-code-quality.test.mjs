@@ -335,3 +335,37 @@ test("AC15: a checkout with nothing to report has the three sections, each sayin
   assert.equal(itemsOf(text).length, 0);
   assert.match(result.stdout, /^scan-code-quality: 2 source files scanned; 0 findings, 0 listed \(at most 25\); 0 limitations; work list in /);
 });
+
+test("v0.3.1: scan-code-quality skips vendored directories, minified/bundled files, declaration files and single-line compiled bundles while still scanning real source files", async () => {
+  const singleLineBundle = `/* bundle */${"var a=1;".repeat(600)}try{x()}catch(e){}\n`;
+  const workspace = checkoutWith({
+    "src/real.js": "export function run() { try { work(); } catch (e) {} }\n",
+    "tests/real.test.js": 'import { run } from "../src/real.js";\nrun();\n',
+    // Vendored & built-output directories (should be skipped completely)
+    "dotnet/ContosoUniversity.Web/wwwroot/Scripts/jquery-3.7.0.js": "try { a(); } catch (e) {}\n",
+    "dotnet/ContosoUniversity.Web/wwwroot/Scripts/jquery-3.7.0.min.js": "try{a()}catch(e){}\n",
+    "wwwroot/lib/bootstrap/bootstrap.js": "try { b(); } catch (e) {}\n",
+    "dist-catalog/ai-sdlc/immersion/assets/app.js": "try { c(); } catch (e) {}\n",
+    "vendor/pkg/helper.js": "eval('bad'); // TODO\n",
+    "third_party/lib/mod.py": "eval('bad')  # TODO\n",
+    "third-party/lib/mod.js": "try { d(); } catch (e) {}\n",
+    "public/assets/chunk.js": "try { e(); } catch (e) {}\n",
+    "public/subapp/assets/bundle.js": "try { e2(); } catch (e) {}\n",
+    "dotnet/App/bin/Debug/net8.0/out.js": "eval('dbg');\n",
+    "dotnet/App/obj/Debug/net8.0/generated.cs": "try { x(); } catch (e) {}\n",
+    // Generated / minified / bundled files anywhere in the tree
+    "scripts/widget.min.js": "try{f()}catch(e){}\n",
+    "scripts/widget.bundle.js": "try{g()}catch(e){}\n",
+    "src/generated.d.ts": "// TODO: generated\n",
+    "assets/compiled-unnamed.js": singleLineBundle,
+  });
+  const result = await scan(workspace);
+  assert.equal(result.code, 0, result.stderr);
+  const report = reportOf(result.out);
+  assert.deepEqual(
+    report.items.map((item) => `${item.category} ${item.path}:${item.line}`),
+    ["empty-catch src/real.js:1"],
+    `only real source findings should appear, got: ${JSON.stringify(report.items)}`,
+  );
+  assert.equal(report.scanned.files, 2, "only src/real.js and tests/real.test.js are scanned");
+});

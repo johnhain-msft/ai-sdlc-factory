@@ -17,7 +17,7 @@ import {
   referenceRequest,
   toYaml,
 } from "./helpers/fixtures.mjs";
-import { FACTORY_DIR, FACTORY_INSTALL, FACTORY_PATH, FACTORY_TOKEN } from "./helpers/factory.mjs";
+import { FACTORY_DIR, FACTORY_INSTALL_SDK, FACTORY_PATH, FACTORY_TOKEN } from "./helpers/factory.mjs";
 import { CHANGE_POLICIES, renderPolicy } from "./helpers/policy.mjs";
 import { createWorkspace } from "./helpers/workspace.mjs";
 
@@ -78,7 +78,7 @@ function assertImplementContract(key) {
   assert.deepEqual(frontmatter.concurrency, { group: `sdlc-implement-${key}`, "cancel-in-progress": false, queue: "max" }, "no dispatched run is cancelled while another one waits");
   assert.deepEqual(frontmatter.permissions, without(driftFrontmatter.permissions, "actions"), "the permissions of the drift agent without actions: read, which only its baseline lookup needs");
   for (const name of ["network", "checkout", "mcp-servers", "engine", "tools", "post-steps"]) assert.deepEqual(frontmatter[name], driftFrontmatter[name], `${key}: ${name} is the drift workflow's`);
-  assert.deepEqual(frontmatter["pre-agent-steps"].slice(0, 2), [FACTORY_TOKEN, FACTORY_INSTALL]);
+  assert.deepEqual(frontmatter["pre-agent-steps"].slice(0, 2), [FACTORY_TOKEN, FACTORY_INSTALL_SDK]);
   const steps = frontmatter["pre-agent-steps"].slice(2);
   const stagedScripts = project.driftAudit.stagedScripts ?? [];
   const staging = stagedScripts.length === 0 ? "" : ` --factory-dir ${FACTORY_DIR} --stage-scripts ${stagedScripts.join(",")}`;

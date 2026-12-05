@@ -22,7 +22,7 @@ import {
   toYaml,
   withRequest,
 } from "./helpers/fixtures.mjs";
-import { FACTORY_DIR, FACTORY_INSTALL, FACTORY_PATH, FACTORY_SPARSE, FACTORY_TOKEN, fillCommand } from "./helpers/factory.mjs";
+import { FACTORY_DIR, FACTORY_INSTALL, FACTORY_INSTALL_SDK, FACTORY_PATH, FACTORY_SPARSE, FACTORY_TOKEN, fillCommand } from "./helpers/factory.mjs";
 import { CHANGE_POLICIES, renderMinimal, renderPolicy } from "./helpers/policy.mjs";
 import { createWorkspace } from "./helpers/workspace.mjs";
 
@@ -321,7 +321,7 @@ test("AC25: pre-agent-steps holds exactly the five S2 steps in order, with one s
   for (const key of DRIFT_KEYS) {
     const audit = projectOf(preset, key).driftAudit;
     const pre = generated(key).frontmatter["pre-agent-steps"];
-    assert.deepEqual(pre.slice(0, 2), [FACTORY_TOKEN, FACTORY_INSTALL], key);
+    assert.deepEqual(pre.slice(0, 2), [FACTORY_TOKEN, FACTORY_INSTALL_SDK], key);
     assert.equal(pre.length, 7 + Number(STRATEGY_SCANNERS[audit.upkeepStrategy] !== undefined) + Number(audit.agentSandbox?.installDependencies === true), key);
     assertS2PreAgentSteps(pre.slice(2), key, FACTORY_PATH, audit.upkeepStrategy);
     const staged = audit.stagedScripts ?? [];

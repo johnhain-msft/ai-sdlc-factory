@@ -8,12 +8,14 @@ import path from "node:path";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
-import { renderFleet } from "../src/reconcile.mjs";
+import { PRESERVE_SDK_NPM_CI, renderFleet } from "../src/reconcile.mjs";
 import { engineAbs } from "./helpers/preset.mjs";
 import { bodyOf, frontmatterOf, routerOf, workflowsOf } from "./helpers/rendered.mjs";
 
 const W = ".github/workflows";
 const INSTALL_PUBLIC = { run: "npm ci --ignore-scripts" };
+const INSTALL_PUBLIC_SDK = { run: PRESERVE_SDK_NPM_CI };
+const INSTALL_RUNS = new Set([INSTALL_PUBLIC.run, INSTALL_PUBLIC_SDK.run]);
 // 3 AI cascades x 3 + 3 mechanical cascades x 2 + the router + 3 drift x 2 + 3 implement x 2 + the onboarding workflow, whose agent job runs the onboarding command.
 const PLACES = 29;
 
@@ -54,9 +56,9 @@ function* arraysOf(value) {
 }
 const stepArrays = (files) => documentsOf(files).flatMap((document) => [...arraysOf(document)]);
 
-/** What the flip removes, applied to a private document: the token steps go, the install steps become the plain one. */
+/** What the flip removes, applied to a private document: the token steps go, the install steps become their plain public form. */
 function withoutAuth(value) {
-  if (Array.isArray(value)) return value.filter((step) => step?.id !== "factory_token").map((step) => (step?.name === "Install the factory" ? structuredClone(INSTALL_PUBLIC) : withoutAuth(step)));
+  if (Array.isArray(value)) return value.filter((step) => step?.id !== "factory_token").map((step) => (step?.name === "Install the factory" ? { run: step.run } : withoutAuth(step)));
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutAuth(item)]));
   return value;
 }
@@ -68,15 +70,15 @@ test("the private reference fleet installs the factory in twenty-nine places: ea
   for (const { step, next } of sites) {
     assert.deepEqual(step.with, { "app-id": "${{ vars.APP_CLIENT_ID }}", "private-key": "${{ secrets.APP_PRIVATE_KEY }}", owner: "example-org", repositories: "ai-sdlc-factory", "permission-contents": "read" });
     assert.equal(next?.name, "Install the factory", "the install step follows the token step");
-    assert.equal(next.run, "npm ci --ignore-scripts");
+    assert.ok(INSTALL_RUNS.has(next.run), `unexpected install run: ${next.run}`);
     assert.equal(next.env.GIT_CONFIG_COUNT, "3");
     assert.equal(Object.keys(next.env).filter((key) => key.startsWith("GIT_CONFIG_VALUE_")).length, 3);
   }
 });
 
-test("the public reference fleet installs it in the same twenty-nine places, each the plain npm ci and nothing more", () => {
+test("the public reference fleet installs it in the same twenty-nine places, each the plain npm ci (or SDK-preserving variant) and nothing more", () => {
   const { privateFiles, publicFiles } = fleet();
-  const plain = stepArrays(publicFiles).flatMap((steps) => steps.filter((step) => isDeepStrictEqual(step, INSTALL_PUBLIC)));
+  const plain = stepArrays(publicFiles).flatMap((steps) => steps.filter((step) => isDeepStrictEqual(step, INSTALL_PUBLIC) || isDeepStrictEqual(step, INSTALL_PUBLIC_SDK)));
   assert.equal(plain.length, PLACES);
   for (const steps of stepArrays(publicFiles)) {
     assert.equal(steps.some((step) => step?.id === "factory_token" || step?.name === "Install the factory"), false);

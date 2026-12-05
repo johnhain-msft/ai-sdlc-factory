@@ -10,8 +10,29 @@
 // the security workflows of a later release.
 
 import nodeFs from "node:fs";
-import { DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, readBounded, walkCheckout } from "./checkout-walk.mjs";
+import { DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, readBounded, SKIPPED_DIRECTORIES, walkCheckout } from "./checkout-walk.mjs";
 import { clean, code, plural } from "./work-list.mjs";
+
+/** Directories skipped by code-quality scans in addition to checkout-walk defaults: vendored libraries and built static outputs. */
+export const CODE_QUALITY_SKIPPED_DIRECTORIES = Object.freeze([
+  ...SKIPPED_DIRECTORIES,
+  "vendor",
+  "third_party",
+  "third-party",
+  "bower_components",
+  "jspm_packages",
+  "dist-catalog",
+  "obj",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".astro",
+  ".playwright",
+  ".sandbox",
+  ".turbo",
+  ".vite",
+  "storybook-static",
+]);
 
 export const DEFAULT_MAX_ITEMS = 25;
 export const MAX_ITEMS_LIMIT = 1000;
@@ -66,9 +87,26 @@ const isTestFile = (file) => {
     base === "conftest.py"
   );
 };
-const isGenerated = (file) => /\.min\.[a-z]+$/i.test(baseOf(file)) || /\.d\.[cm]?ts$/i.test(baseOf(file));
+const isGenerated = (file) =>
+  /\.(?:min|bundle)\.[a-z0-9]+$/i.test(baseOf(file)) ||
+  /\.d\.[cm]?ts$/i.test(baseOf(file)) ||
+  /\.(?:generated|g|designer)\.[a-z0-9]+$/i.test(baseOf(file));
+const isVendoredStaticPath = (file) =>
+  /(?:^|\/)wwwroot\/(?:lib|scripts|dist|vendor)(?:\/|$)/i.test(file) ||
+  /(?:^|\/)(?:public|static)\/(?:[^/]+\/)*(?:assets|vendor|dist|build)(?:\/|$)/i.test(file) ||
+  /(?:^|\/)bin\/(?:Debug|Release)(?:\/|$)/i.test(file);
+const isVendoredOrGenerated = (file) => isGenerated(file) || isVendoredStaticPath(file);
+const isMinifiedContent = (text) => {
+  if (text.length <= 4000) return false;
+  const lines = text.split("\n");
+  const nonEmpty = lines.filter((line) => line.length > 0);
+  if (nonEmpty.length === 0) return false;
+  let longest = 0;
+  for (const line of nonEmpty) if (line.length > longest) longest = line.length;
+  return (nonEmpty.length <= 5 && longest > 2000) || text.length / nonEmpty.length > 500;
+};
 const isProductionSource = (file) =>
-  COVERAGE_EXTENSIONS.has(extensionOf(file)) && !isTestFile(file) && !isGenerated(file) && baseOf(file) !== "__init__.py" && file.split("/").slice(0, -1).some((part) => SOURCE_DIRECTORIES.has(part));
+  COVERAGE_EXTENSIONS.has(extensionOf(file)) && !isTestFile(file) && !isVendoredOrGenerated(file) && baseOf(file) !== "__init__.py" && file.split("/").slice(0, -1).some((part) => SOURCE_DIRECTORIES.has(part));
 
 /** What a test file is called when its name is stripped of what marks it as a test: `foo.test.ts`, `test_foo.py` and `foo_test.py` are `foo`. */
 const stemOf = (file) =>
@@ -228,7 +266,7 @@ function scanText(text, add) {
  * @param {{ fs?: typeof nodeFs, maxItems?: number }} [options]
  */
 export function scanCodeQuality(root, { fs = nodeFs, maxItems = DEFAULT_MAX_ITEMS } = {}) {
-  const walk = walkCheckout(root, { fs });
+  const walk = walkCheckout(root, { fs, skip: CODE_QUALITY_SKIPPED_DIRECTORIES });
   const limitations = [];
   if (walk.truncated) limitations.push(`the checkout has more than ${DEFAULT_MAX_ENTRIES} entries or directories deeper than ${DEFAULT_MAX_DEPTH} levels: the files beyond that limit were not looked at`);
 
@@ -242,6 +280,7 @@ export function scanCodeQuality(root, { fs = nodeFs, maxItems = DEFAULT_MAX_ITEM
   let stopped = null;
   for (const file of walk.files) {
     if (!CODE_EXTENSIONS.has(extensionOf(file))) continue;
+    if (isVendoredOrGenerated(file)) continue;
     if (scanned >= MAX_SCANNED_FILES) {
       stopped = `more than ${MAX_SCANNED_FILES} source files: only the first ${MAX_SCANNED_FILES} (by path) were scanned`;
       break;
@@ -261,8 +300,9 @@ export function scanCodeQuality(root, { fs = nodeFs, maxItems = DEFAULT_MAX_ITEM
       skipped.push(file);
       continue;
     }
-    scanned += 1;
     const normalized = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+    if (isMinifiedContent(normalized)) continue;
+    scanned += 1;
     scanText(normalized, (category, line, detail) => findings.push({ category, path: file, line, detail }));
     if (COVERAGE_EXTENSIONS.has(extensionOf(file))) {
       if (isTestFile(file)) {

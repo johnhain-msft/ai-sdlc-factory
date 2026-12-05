@@ -95,11 +95,15 @@ test("AC55: with a non-empty list a compiler that rejects protected_files still 
       const source = workspace.read(pair.sourceMd);
       assert.equal(workspace.read(pair.lockYml), stubLockContent(pair.sourceMd.split("/").pop(), Buffer.from(source)), `${pair.lockYml} was compiled`);
     }
-    // The manifest list is not lost: every drift and onboarding handler carries it as its own protected-files.exclude (AC64).
-    for (const name of [...preset.projects.filter((project) => project.driftAudit.enabled).map((project) => `drift-${project.projectKey}.md`), "sdlc-onboard.md"]) {
+    // The manifest list is not lost: every drift and implementation handler carries it as its own protected-files.exclude (AC64),
+    // while sdlc-onboard.md stays isolated on exclude: [] and allowed-files.
+    for (const name of preset.projects.filter((project) => project.driftAudit.enabled).flatMap((project) => [`drift-${project.projectKey}.md`, `implement-${project.projectKey}.md`])) {
       const handler = parseWorkflow(workspace.read(`.github/workflows/${name}`)).frontmatter["safe-outputs"]["create-pull-request"];
       assert.deepEqual(handler["protected-files"], { policy: "blocked", exclude: ["/docs/changelog.md", "keep.md"] }, name);
     }
+    const onboardHandler = parseWorkflow(workspace.read(".github/workflows/sdlc-onboard.md")).frontmatter["safe-outputs"]["create-pull-request"];
+    assert.deepEqual(onboardHandler["protected-files"], { policy: "blocked", exclude: [] }, "sdlc-onboard.md stays isolated from top-level protectedFilesExclude");
+    assert.deepEqual(onboardHandler["allowed-files"], ["*.yaml", "*.yml", "instructions/**"]);
   } finally {
     workspace.cleanup();
   }
@@ -128,7 +132,7 @@ test("AC55: the fallback is reported to the operator, not silent: a log note in 
     assert.equal(result.status, "ok", JSON.stringify(result.validationResults));
     assert.equal(notes.length, 1, notes.join("\n"));
     assert.ok(notes[0].includes("protected_files") && notes[0].includes("strict: true only"), notes[0]);
-    assert.ok(notes[0].includes("protectedFilesExclude still reaches every drift and onboarding handler"), "a non-empty list is explained");
+    assert.ok(notes[0].includes("protectedFilesExclude still reaches every drift and implementation handler"), "a non-empty list is explained");
     workspace.write("request.json", JSON.stringify(request));
     const cli = workspace.cli(workspace.path("request.json"));
     assert.equal(cli.code, 0, cli.stderr);
@@ -175,10 +179,12 @@ test("gh-aw 1.2.2: a compiler that refuses a leading-slash protected_files patte
     assert.equal(workspace.shims.compileCalls().length, 2, "the refused attempt and the retry");
     assert.equal(notes.length, 1, notes.join("\n"));
     assert.ok(notes[0].includes("protected_files") && notes[0].includes("strict: true only"), notes[0]);
-    for (const name of [...preset.projects.filter((project) => project.driftAudit.enabled).map((project) => `drift-${project.projectKey}.md`), "sdlc-onboard.md"]) {
+    for (const name of preset.projects.filter((project) => project.driftAudit.enabled).flatMap((project) => [`drift-${project.projectKey}.md`, `implement-${project.projectKey}.md`])) {
       const handler = parseWorkflow(workspace.read(`.github/workflows/${name}`)).frontmatter["safe-outputs"]["create-pull-request"];
-      assert.deepEqual(handler["protected-files"], { policy: "blocked", exclude: ["/docs/changelog.md", "keep.md"] }, `${name}: the list still reaches every handler`);
+      assert.deepEqual(handler["protected-files"], { policy: "blocked", exclude: ["/docs/changelog.md", "keep.md"] }, `${name}: the list still reaches every drift and implementation handler`);
     }
+    const onboardHandler = parseWorkflow(workspace.read(".github/workflows/sdlc-onboard.md")).frontmatter["safe-outputs"]["create-pull-request"];
+    assert.deepEqual(onboardHandler["protected-files"], { policy: "blocked", exclude: [] }, "sdlc-onboard.md stays isolated");
     const settled = workspace.hash();
     assert.equal((await workspace.reconcile(request)).status, "ok");
     assert.equal(workspace.hash(), settled, "a second run changes nothing");
@@ -201,13 +207,14 @@ test("gh-aw 1.2.2: a list with no leading slash is accepted as it is: no retry, 
   }
 });
 
-test("AC55: protected-files exclude entries of drift and onboarding handlers are the manifest's list", () => {
+test("AC55: protected-files exclude entries of drift and implementation handlers are the manifest's list, while sdlc-onboard stays isolated", () => {
   const workspace = createWorkspace({ manifestText: withList(["notes.md", "/docs/changelog.md"]), instructions: true });
   try {
     const files = renderFleet(request, { cwd: workspace.dir }).files;
-    for (const name of [...preset.projects.filter((project) => project.driftAudit.enabled).map((project) => `drift-${project.projectKey}.md`), "sdlc-onboard.md"]) {
+    for (const name of preset.projects.filter((project) => project.driftAudit.enabled).flatMap((project) => [`drift-${project.projectKey}.md`, `implement-${project.projectKey}.md`])) {
       assert.ok(files.get(`.github/workflows/${name}`).includes("- /docs/changelog.md\n"), name);
     }
+    assert.equal(files.get(".github/workflows/sdlc-onboard.md").includes("/docs/changelog.md"), false, "sdlc-onboard stays isolated");
   } finally {
     workspace.cleanup();
   }

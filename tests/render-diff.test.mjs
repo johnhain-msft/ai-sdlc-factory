@@ -177,7 +177,7 @@ test("a class cannot hide a change that is not its own: another flag, a stray in
   const cases = [
     ["another flag in an engine command", publicFleet, (fm) => { const step = stepsOf(fm).find((candidate) => String(candidate.run).includes("prepare-run.mjs")); step.run = step.run.replace("--out /tmp/gh-aw/agent", "--out /tmp/gh-aw/other"); }, /\/tmp\/gh-aw\/other/],
     ["a stray install step in a custom job", publicFleet, (fm) => { const job = Object.values(fm.jobs ?? {}).find((candidate) => (candidate.steps ?? []).length > 0); job.steps.push({ run: "npm ci --ignore-scripts" }); }, /npm ci --ignore-scripts/],
-    ["a missing install step in an agent job", publicFleet, (fm) => { fm["pre-agent-steps"].shift(); }, /^-\s+"run": "npm ci --ignore-scripts"/m],
+    ["a missing install step in an agent job", publicFleet, (fm) => { fm["pre-agent-steps"].shift(); }, /^-\s+"run": ".*npm ci --ignore-scripts/m],
   ];
   for (const [label, files, change, expected] of cases) {
     const result = run(edited(files, DOCS_SITE, change));
