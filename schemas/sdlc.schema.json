@@ -18,10 +18,14 @@
       "items": { "$ref": "#/definitions/edge" }
     },
     "protectedFilesExclude": {
-      "description": "Basenames, path prefixes or '/'-rooted exact paths or globs that drift and onboarding handlers exclude from the protected-files policy.",
+      "description": "Basenames, path prefixes or '/'-rooted exact paths or globs that drift and implementation handlers exclude from the protected-files policy (merged with any project-level driftAudit.protectedFilesExclude; never applied to sdlc-onboard.md).",
       "type": "array",
       "default": [],
       "items": { "$ref": "#/definitions/protectedFilesEntry" }
+    },
+    "detectionModel": {
+      "description": "Optional: the model of the threat-detection job across the fleet, rendered as safe-outputs.threat-detection.engine.model beside the workflow's engine id. A project's driftAudit.detectionModel or an edge's detectionModel overrides it. Absent: gh-aw chooses (which inherits engine.model when set).",
+      "$ref": "#/definitions/modelName"
     },
     "engineApiKeySecret": {
       "description": "Name of the secret that holds the engine API key when engineAuthMode is api-key.",
@@ -254,6 +258,12 @@
       "type": "string",
       "pattern": "^(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9_.@+*/-]+$"
     },
+    "modelName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:=-]*$"
+    },
     "cron": {
       "type": "string",
       "pattern": "^[0-9A-Za-z*/,?#-]+(?: [0-9A-Za-z*/,?#-]+){4}$"
@@ -411,10 +421,17 @@
         },
         "model": {
           "description": "Optional: the model of the agent of the project's drift and implementation workflows, rendered as the model field of the engine of the workflow. Absent: the engine chooses.",
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:=-]*$"
+          "$ref": "#/definitions/modelName"
+        },
+        "detectionModel": {
+          "description": "Optional: the model of the threat-detection job of this project's drift and implementation workflows, overriding the top-level detectionModel.",
+          "$ref": "#/definitions/modelName"
+        },
+        "protectedFilesExclude": {
+          "description": "Optional: basenames, path prefixes or '/'-rooted exact paths or globs that this project's drift and implementation pull requests exclude from the protected-files policy, merged with the top-level protectedFilesExclude (deduplicated and sorted). Never reaches aw.json, sdlc-onboard.md or other projects.",
+          "type": "array",
+          "default": [],
+          "items": { "$ref": "#/definitions/protectedFilesEntry" }
         },
         "observability": { "$ref": "#/definitions/observability" },
         "budgets": { "$ref": "#/definitions/budgets" }
@@ -561,10 +578,11 @@
         },
         "model": {
           "description": "Optional: the model of the agent of the edge's cascade workflow, rendered as the model field of the engine of the workflow. Absent: the engine chooses.",
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:=-]*$"
+          "$ref": "#/definitions/modelName"
+        },
+        "detectionModel": {
+          "description": "Optional: the model of the threat-detection job of this edge's cascade workflow, overriding the top-level detectionModel.",
+          "$ref": "#/definitions/modelName"
         },
         "observability": { "$ref": "#/definitions/observability" },
         "budgets": { "$ref": "#/definitions/budgets" },

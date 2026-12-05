@@ -33,7 +33,8 @@ test("AC56: it is rendered under the policy of AC22: on.bots, threat-detection, 
   const handler = frontmatter["safe-outputs"]["create-pull-request"];
   assert.equal(handler["auto-merge"], false);
   assert.equal(handler["exclude-lock-yml"], true);
-  assert.deepEqual(handler["protected-files"], { policy: "blocked", exclude: presetManifest().protectedFilesExclude });
+  assert.deepEqual(handler["protected-files"], { policy: "blocked", exclude: [] });
+  assert.deepEqual(handler["allowed-files"], ["*.yaml", "*.yml", "instructions/**"]);
   assert.equal(handler["close-older-pull-requests"], true);
   assert.deepEqual(frontmatter.permissions, { contents: "read", issues: "read", "pull-requests": "read" });
   assert.deepEqual(frontmatter.checkout[0]["github-app"], APP);

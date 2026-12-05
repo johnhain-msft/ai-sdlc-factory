@@ -115,6 +115,10 @@ safe-outputs:
     recreate-ref: true
     close-older-pull-requests: true
     close-older-key: sdlc-onboard
+    allowed-files:
+      - "*.yaml"
+      - "*.yml"
+      - instructions/**
     exclude-lock-yml: true
     protected-files:
       policy: blocked

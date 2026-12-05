@@ -1,4 +1,5 @@
 // Expected install wiring of the preset's private factory, shared by render assertions.
+import { PRESERVE_SDK_NPM_CI } from "../../../src/reconcile.mjs";
 import { presetManifest } from "./fixtures.mjs";
 
 const { factory } = presetManifest();
@@ -33,6 +34,10 @@ export const FACTORY_INSTALL = {
     GIT_CONFIG_VALUE_2: `https://github.com/${source}`,
   },
   run: "npm ci --ignore-scripts",
+};
+export const FACTORY_INSTALL_SDK = {
+  ...FACTORY_INSTALL,
+  run: PRESERVE_SDK_NPM_CI,
 };
 export const FACTORY_SPARSE = {
   "sparse-checkout": "/package.json\n/package-lock.json\n/sdlc.yaml",

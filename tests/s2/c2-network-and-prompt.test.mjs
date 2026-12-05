@@ -5,6 +5,7 @@
 // target only for a project whose agentSandbox asks for it.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PRESERVE_SDK_NPM_CI } from "../../src/reconcile.mjs";
 import { STRATEGY_SCANNERS } from "../../src/lib/upkeep-strategies.mjs";
 import { abs, customJobsOf, DRIFT_KEYS, driftPreset, driftWorkflow, factoryScriptPath, presetManifest, readText, renderedVerifyCommands } from "./helpers/fixtures.mjs";
 
@@ -42,7 +43,7 @@ for (const key of DRIFT_KEYS) {
     assert.equal(factoryToken.uses, "actions/create-github-app-token@v2");
     assert.equal(factoryToken.with["permission-contents"], "read");
     assert.equal(factoryInstall.name, "Install the factory");
-    assert.equal(factoryInstall.run, "npm ci --ignore-scripts");
+    assert.equal(factoryInstall.run, PRESERVE_SDK_NPM_CI);
     assert.equal(factoryInstall.env.GIT_TERMINAL_PROMPT, "0");
     const project = driftPreset(key);
     const installs = project.driftAudit.agentSandbox?.installDependencies === true;

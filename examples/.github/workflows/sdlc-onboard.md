@@ -137,11 +137,14 @@ safe-outputs:
     recreate-ref: true
     close-older-pull-requests: true
     close-older-key: sdlc-onboard
+    allowed-files:
+      - "*.yaml"
+      - "*.yml"
+      - instructions/**
     exclude-lock-yml: true
     protected-files:
       policy: blocked
-      exclude:
-        - /README.md
+      exclude: []
     auto-merge: false
     fallback-as-issue: true
     max: 1

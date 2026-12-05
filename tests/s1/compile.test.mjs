@@ -119,11 +119,14 @@ test("reconcile() with the real compiler reconciles a non-empty protectedFilesEx
     assert.equal(result.generatedWorkflows.length, 13);
     assert.equal(notes.length, 1, "the rejected key is reported");
     assert.equal(fs.readFileSync(path.join(directory, ".github", "workflows", "aw.json"), "utf8"), '{\n  "strict": true\n}\n');
-    for (const name of [...manifest.projects.filter((project) => project.driftAudit.enabled).map((project) => `drift-${project.projectKey}`), "sdlc-onboard"]) {
+    for (const name of manifest.projects.filter((project) => project.driftAudit.enabled).flatMap((project) => [`drift-${project.projectKey}`, `implement-${project.projectKey}`])) {
       const source = fs.readFileSync(path.join(directory, ".github", "workflows", `${name}.md`), "utf8");
       assert.ok(/protected-files:\n\s+policy: blocked\n\s+exclude:\n\s+- \/README\.md\n\s+- CHANGELOG\.md\n/.test(source), `${name}: the list reaches the handler`);
       assert.ok(fs.existsSync(path.join(directory, ".github", "workflows", `${name}.lock.yml`)), `${name}: compiled`);
     }
+    const onboardSource = fs.readFileSync(path.join(directory, ".github", "workflows", "sdlc-onboard.md"), "utf8");
+    assert.ok(/protected-files:\n\s+policy: blocked\n\s+exclude: \[\]\n/.test(onboardSource), "sdlc-onboard stays isolated from top-level protectedFilesExclude");
+    assert.ok(fs.existsSync(path.join(directory, ".github", "workflows", "sdlc-onboard.lock.yml")), "sdlc-onboard: compiled");
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

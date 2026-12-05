@@ -376,6 +376,9 @@ function normalizeManifest(raw) {
   for (const project of manifest.projects) {
     project.deconflictInRepoSchedules ??= "none";
     project.deconflictWorkflowIds ??= [];
+    if (project.driftAudit?.protectedFilesExclude !== undefined) {
+      project.driftAudit.protectedFilesExclude = uniqueSorted(project.driftAudit.protectedFilesExclude);
+    }
   }
   for (const edge of manifest.dependencyEdges) {
     // a scope is an id that the edge declares; `both` (everything the edge syncs) is the one that every edge accepts unless it lists others
@@ -746,6 +749,23 @@ function validateSemantics(manifest, request, context) {
     }
   });
 
+  // Protected-files exclusions must never expose .github/workflows or the entire .github/ folder (allow-workflows is forbidden, AC65).
+  const forbidsProtectedWorkflow = (entry) => /^\/?\.github(?:\/(?:workflows(?:\/.*)?|\*\*?\/?))?\/?$/i.test(entry);
+  const checkProtectedExcludes = (list, where) => {
+    (list ?? []).forEach((entry, position) => {
+      if (forbidsProtectedWorkflow(entry)) {
+        errors.push(rule("protected-files-workflow-path", `${where}/${position}: '${entry}' would expose .github/workflows; exclude specific subdirectories such as .github/skills/ instead`));
+      }
+    });
+  };
+  checkProtectedExcludes(manifest.protectedFilesExclude, `${manifestFile}#/protectedFilesExclude`);
+  manifest.projects.forEach((project, index) => {
+    checkProtectedExcludes(project.driftAudit.protectedFilesExclude, `${manifestFile}#/projects/${index}/driftAudit/protectedFilesExclude`);
+  });
+  manifest.dependencyEdges.forEach((edge, index) => {
+    checkProtectedExcludes(edge.protectedFilesExclude, `${manifestFile}#/dependencyEdges/${index}/protectedFilesExclude`);
+  });
+
   // the dedupe blocks: the fleet's, then each project's. A block is read on its own (a project's replaces the fleet's), so its strategies name its own upkeeps.
   const dedupeBlocks = [
     [manifest.dedupe, `${manifestFile}#/dedupe`],
@@ -972,14 +992,34 @@ function factoryTokenStep(ctx) {
 }
 
 /**
- * The steps that install the dependencies of the workspace, the factory among them. A public factory installs with the plain `npm ci --ignore-scripts`.
- * A private one first mints the read token and then installs with three `url.<base>.insteadOf` rewrites, set through GIT_CONFIG_COUNT in the environment
- * of that one step, so that npm's ssh and https fetches of the factory repository (and of it alone) carry the token: nothing is written to a git config
- * file, and the lifecycle scripts of the dependencies stay off in jobs that hold the App key.
+ * Installs workspace dependencies while preserving packages that gh-aw's preceding `Install GitHub Copilot SDK (Node.js)`
+ * step already placed in `${GITHUB_WORKSPACE}/node_modules` (such as `@github/copilot-sdk` and `undici`). Plain `npm ci`
+ * deletes `node_modules` completely, which caused `copilot_sdk_driver.cjs` to crash with `Cannot find module 'undici'`.
  */
-function factoryInstallSteps(ctx) {
+export const PRESERVE_SDK_NPM_CI = [
+  "set -euo pipefail",
+  'sdk_stash=""',
+  'trap \'if [ -n "$sdk_stash" ]; then rm -rf "$sdk_stash"; fi\' EXIT',
+  "if [ -d node_modules ]; then",
+  '  sdk_stash="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gh-aw-sdk-XXXXXX")"',
+  '  mv node_modules "$sdk_stash/node_modules"',
+  "fi",
+  "npm ci --ignore-scripts",
+  'if [ -n "$sdk_stash" ] && [ -d "$sdk_stash/node_modules" ]; then',
+  `  node --input-type=module -e 'import fs from "node:fs"; import path from "node:path"; const [src, dst] = process.argv.slice(1); const has = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } }; const move = (a, b) => { try { fs.renameSync(a, b); } catch (e) { if (e.code !== "EXDEV") throw e; fs.cpSync(a, b, { recursive: true, verbatimSymlinks: true }); } }; fs.mkdirSync(dst, { recursive: true }); for (const e of fs.readdirSync(src)) { const s = path.join(src, e), d = path.join(dst, e); if (e.startsWith("@") || e === ".bin") { fs.mkdirSync(d, { recursive: true }); for (const c of fs.readdirSync(s)) { const sc = path.join(s, c), dc = path.join(d, c); if (!has(dc)) move(sc, dc); } } else if (!has(d)) { move(s, d); } }' "$sdk_stash/node_modules" node_modules`,
+  "fi",
+].join("\n");
+
+/**
+ * The steps that install the dependencies of the workspace, the factory among them. A public factory installs with the plain `npm ci --ignore-scripts`
+ * (or the SDK-preserving form in copilot-sdk agent jobs). A private one first mints the read token and then installs with three `url.<base>.insteadOf`
+ * rewrites, set through GIT_CONFIG_COUNT in the environment of that one step, so that npm's ssh and https fetches of the factory repository (and of it alone)
+ * carry the token: nothing is written to a git config file, and the lifecycle scripts of the dependencies stay off in jobs that hold the App key.
+ */
+function factoryInstallSteps(ctx, { preserveSdk = false } = {}) {
   const { factory } = ctx;
-  if (!factory.private) return [{ run: "npm ci --ignore-scripts" }];
+  const run = preserveSdk ? PRESERVE_SDK_NPM_CI : "npm ci --ignore-scripts";
+  if (!factory.private) return [{ run }];
   const slug = factorySlug(factory);
   const rewrite = `url.https://x-access-token:${expr(`steps.${FACTORY_TOKEN_STEP_ID}.outputs.token`)}@github.com/${slug}.insteadOf`;
   const prefixes = [`ssh://git@github.com/${slug}`, `git@github.com:${slug}`, `https://github.com/${slug}`];
@@ -988,14 +1028,14 @@ function factoryInstallSteps(ctx) {
     env[`GIT_CONFIG_KEY_${index}`] = rewrite;
     env[`GIT_CONFIG_VALUE_${index}`] = prefix;
   });
-  return [factoryTokenStep(ctx), { name: "Install the factory", env, run: "npm ci --ignore-scripts" }];
+  return [factoryTokenStep(ctx), { name: "Install the factory", env, run }];
 }
 
 /**
  * The install steps that open the `pre-agent-steps` of an agent job that runs a factory script on its host. A factory in the workspace needs none:
  * the jobs always ran from the default checkout.
  */
-const factoryAgentInstall = (ctx) => (ctx.factory.inWorkspace ? [] : factoryInstallSteps(ctx));
+const factoryAgentInstall = (ctx, options = {}) => (ctx.factory.inWorkspace ? [] : factoryInstallSteps(ctx, options));
 
 /** True when a command of the edge names the factory directory, so that the agent job of a mechanical cascade has to install the factory as well. */
 const usesFactory = (edge) =>
@@ -1125,8 +1165,16 @@ function finopsOf(ctx, override = {}) {
   return { frontmatter, detection: limits.detectionMaxAiCredits, host: otlpHost(effectiveOtlp(ctx, override.observability?.otlp)) };
 }
 
-/** The threat-detection block of a workflow: it never continues on error, and carries its own AI-credit limit when the budgets set one. */
-const threatDetection = (finops) => ({ "continue-on-error": false, ...(finops.detection === undefined ? {} : { "max-ai-credits": finops.detection }) });
+/** Effective threat-detection model for a workflow: project/edge override, else fleet default, else undefined (gh-aw chooses). */
+const effectiveDetectionModel = (ctx, override = {}) => override.detectionModel ?? ctx.manifest.detectionModel;
+
+/** The threat-detection block of a workflow: it never continues on error, carries its own AI-credit limit when the budgets set one, and pins engine.model when detectionModel is configured. */
+function threatDetection(ctx, finops, detectionModel) {
+  const block = { "continue-on-error": false };
+  if (finops.detection !== undefined) block["max-ai-credits"] = finops.detection;
+  if (detectionModel !== undefined) block.engine = { id: engineSection(ctx, { sdk: false }).id, model: detectionModel };
+  return block;
+}
 
 // ---------------------------------------------------------------------------------------
 // The SCNS memory pack of a project or an edge: loaded read-only before the agent starts (SPEC-07 AC17, AC18)
@@ -1384,8 +1432,9 @@ function driftPreAgentSteps(ctx, project) {
   const dedupe = dedupeArguments(ctx, project);
   // the scanner of the project's strategy, when it has one (SPEC-07 AC16): content-and-docs-sync and custom have none, and their step list is what it always was
   const scanner = STRATEGY_SCANNERS[project.driftAudit.upkeepStrategy];
+  const preserveSdk = engineSection(ctx, { sdk: true })["copilot-sdk"] === true;
   const steps = [
-    ...factoryAgentInstall(ctx),
+    ...factoryAgentInstall(ctx, { preserveSdk }),
     {
       name: "Prepare run context",
       env: {
@@ -1715,6 +1764,7 @@ function driftBody(ctx, project) {
   lines.push("");
   lines.push(
     `- Read \`${AGENT_DIR}/open-pr-dedup.json\` before you call \`create_pull_request\`; skip the pull request when it lists a matching open pull request that you must not duplicate (\`duplicate\` is \`true\`: a match whose \`decision\` is \`skip\`), and list what you would have changed under \`## Recommended\` of the drift report instead. ` +
+      "If your registration instructions keep specific edits (such as files blocked by the protected-files policy) out of `## Recommended`, follow those instructions and record them where the instructions direct instead. " +
       "A match whose `decision` is `ignore` is an earlier pull request of this same workflow, which stays open and carries other items, the pull request of another upkeep or the implementation of an earlier report: none is a reason to skip. Never open a duplicate.",
   );
   lines.push("- Corroborate every proposed change through the Microsoft Learn and Context7 servers or by fetching the cited page.");
@@ -1760,7 +1810,7 @@ function renderDrift(ctx, project) {
       // and the writes that the conclusion job makes there with this token (the `[aw] Detection Runs` record) are given up in every drift and implementation workflow (SPEC-01 AC69)
       "github-app": appBlock(ctx, [checkoutPath]),
       "report-failure-as-issue": false,
-      "threat-detection": threatDetection(finops),
+      "threat-detection": threatDetection(ctx, finops, effectiveDetectionModel(ctx, audit)),
       "create-pull-request": {
         "target-repo": project.repo,
         "title-prefix": "chore(sdlc-drift): ",
@@ -1780,7 +1830,7 @@ function renderDrift(ctx, project) {
         // pull request (SPEC-02 AC44)
         "if-no-changes": "error",
         "exclude-lock-yml": true,
-        "protected-files": { policy: "blocked", exclude: [...ctx.manifest.protectedFilesExclude] },
+        "protected-files": { policy: "blocked", exclude: uniqueSorted([...ctx.manifest.protectedFilesExclude, ...(audit.protectedFilesExclude ?? [])]) },
         "auto-merge": false,
         "fallback-as-issue": true,
         max: 1,
@@ -1809,8 +1859,9 @@ function renderDrift(ctx, project) {
 
 function implementPreAgentSteps(ctx, project) {
   const dedupe = dedupeArguments(ctx, project);
+  const preserveSdk = engineSection(ctx, { sdk: true })["copilot-sdk"] === true;
   const steps = [
-    ...factoryAgentInstall(ctx),
+    ...factoryAgentInstall(ctx, { preserveSdk }),
     {
       name: "Prepare run context",
       env: { CONFIGURED_TARGET_REPO: project.repo, CORRELATION_ID: expr("inputs.correlation_id"), DRY_RUN: expr("inputs.dry_run") },
@@ -1961,7 +2012,7 @@ function renderImplement(ctx, project, drift) {
     "safe-outputs": {
       "github-app": source["safe-outputs"]["github-app"],
       "report-failure-as-issue": false,
-      "threat-detection": threatDetection(finops),
+      "threat-detection": threatDetection(ctx, finops, effectiveDetectionModel(ctx, project.driftAudit)),
       // one pull request for each report, on its own branch (sdlc/implement-report-<number>): a close-older key would be shared by every report of
       // the project, and its pull requests would close each other
       "create-pull-request": {
@@ -2692,7 +2743,7 @@ function renderCascade(ctx, edge) {
   frontmatter["safe-outputs"] = {
     "github-app": appBlock(ctx, [CENTRAL_REPOSITORY, down]),
     "report-failure-as-issue": false,
-    "threat-detection": threatDetection(finops),
+    "threat-detection": threatDetection(ctx, finops, effectiveDetectionModel(ctx, edge)),
     "create-pull-request": handler,
   };
   const bash = bashTool(ctx, [...(mechanical ? MECHANICAL_BASH : AI_CASCADE_BASH), ...importWords, ...(edge.agentSandbox?.bashCommands ?? [])]);
@@ -2901,6 +2952,9 @@ function onboardRunStep(ctx) {
 function renderOnboard(ctx) {
   // the fleet's own blocks: the onboarding workflow belongs to no project or edge (SPEC-07 AC9)
   const finops = finopsOf(ctx);
+  // Restrict onboarding PRs strictly to manifest YAML and instructions/**, and never inherit fleet drift protectedFilesExclude
+  // (which could otherwise weaken protection on package.json / package-lock.json in the central orchestrator repo).
+  const allowedFiles = uniqueSorted([...(ctx.manifestPath.includes("/") ? [ctx.manifestPath] : []), "*.yaml", "*.yml", "instructions/**"]);
   const frontmatter = {
     on: { workflow_dispatch: { inputs: inputsOf(ONBOARD_INPUTS, ONBOARD_DESCRIPTIONS) }, ...(ctx.bot ? { bots: [ctx.bot] } : {}) },
     concurrency: { group: ONBOARD_ID, "cancel-in-progress": false },
@@ -2914,7 +2968,7 @@ function renderOnboard(ctx) {
     "pre-agent-steps": [...factoryAgentInstall(ctx), onboardCliInstallStep(), onboardRepositoriesStep(), onboardTokenStep(ctx), onboardRunStep(ctx)],
     "safe-outputs": {
       "github-app": appBlock(ctx),
-      "threat-detection": threatDetection(finops),
+      "threat-detection": threatDetection(ctx, finops, effectiveDetectionModel(ctx)),
       "create-pull-request": {
         "title-prefix": "chore(onboard): ",
         labels: ["automated", "sdlc-onboard", "needs-review"],
@@ -2924,8 +2978,9 @@ function renderOnboard(ctx) {
         "recreate-ref": true,
         "close-older-pull-requests": true,
         "close-older-key": ONBOARD_ID,
+        "allowed-files": allowedFiles,
         "exclude-lock-yml": true,
-        "protected-files": { policy: "blocked", exclude: [...ctx.manifest.protectedFilesExclude] },
+        "protected-files": { policy: "blocked", exclude: [] },
         "auto-merge": false,
         "fallback-as-issue": true,
         max: 1,
@@ -3717,7 +3772,7 @@ function rejectsProtectedFiles(outcome) {
 function protectedFilesFallbackNotice(manifest) {
   const notice = `note: the gh-aw compiler rejected protected_files in ${REPO_CONFIG_PATH}, so the repository config holds strict: true only`;
   if (manifest.protectedFilesExclude.length === 0) return notice;
-  return `${notice}; protectedFilesExclude still reaches every drift and onboarding handler as its protected-files.exclude, and each cascade handler keeps its edge's own protectedFilesExclude`;
+  return `${notice}; protectedFilesExclude still reaches every drift and implementation handler as its protected-files.exclude, and each cascade handler keeps its edge's own protectedFilesExclude`;
 }
 
 /**

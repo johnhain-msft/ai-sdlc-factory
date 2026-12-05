@@ -28,6 +28,7 @@ dedupe:
   strategyUpkeep:
     content-and-docs-sync: weekly-audit
 protectedFilesExclude: [package.json]
+detectionModel: detection
 observability:
   otlp:
     endpoint: https://otel.example.org:4318
@@ -66,6 +67,7 @@ projects:
       reviewers: [example-reviewer]
       changePolicy: corrections-and-additions
       model: opus
+      protectedFilesExclude: [.github/agents/]
       budgets:
         maxDailyAiCredits: 20000
   - projectKey: lab-content
@@ -179,7 +181,8 @@ How to read the tables: *Required* means required when the parent key is present
 | --- | --- | --- | --- | --- |
 | `projects` | array of object | yes | — | The repositories of your fleet, one entry for each. Two entries may name the same repository, for example one for documentation upkeep and one for code quality. |
 | `dependencyEdges` | array of object | no | `[]` | Directed edges from an upstream repository to a downstream repository. Fan-in, fan-out and chains are valid; a cycle is refused. |
-| `protectedFilesExclude` | array of string | no | `[]` | Files that drift and onboarding pull requests may change although gh-aw's protected-files policy would block them: base names, path prefixes, or exact paths and globs that start with `/`. Example: `["package.json"]`. |
+| `protectedFilesExclude` | array of string | no | `[]` | Files that drift and implementation pull requests may change although gh-aw's protected-files policy would block them: base names, path prefixes, or exact paths and globs that start with `/`. Excludes never widen `sdlc-onboard` (which stays pinned to `allowed-files` for manifest and instruction files) and never permit `.github/workflows` or bare `.github`. Example: `["package.json"]`. |
+| `detectionModel` | string | no | — | Optional model for the threat-detection job of every generated workflow, rendered as `safe-outputs.threat-detection.engine: { id, model }` using the workflow's active engine id: 1 to 128 characters, letters, digits and `._/:=-`, starting with a letter or a digit. Keeps a stronger `model` on the agent job without inheriting it into threat detection. A project's `driftAudit` and an edge may override it. Absent: gh-aw uses its default detection model (or inherits the agent's model). Example: `detection`. |
 | `engineApiKeySecret` | string | no | — | Name of the Actions secret that holds the API key of the AI engine. Required when the reconcile request uses `engineAuthMode` `api-key`, which is what the bootstrap command chooses for the `claude`, `codex`, `gemini` and `pi` engines. Example: `ANTHROPIC_API_KEY`. |
 | `factory` | object | no | — | Where the factory package is installed in your repository and how jobs install it. This is the factory, not the AI engine. See [Private engine](private-engine.md). |
 | `dedupe` | object | no | — | The fleet-wide convention for recognizing the pull requests of the target repositories' own scheduled workflows. |
@@ -235,6 +238,8 @@ The scheduled upkeep of a project. Enabling it renders two workflows: `drift-<pr
 | `projects[].driftAudit.agentSandbox.bashCommands` | array of string | no | `[]` | Executables, as bare names, to add to the bash allowlist of the agent. `curl`, `gh` and `wget` are refused: the agent publishes only through its safe outputs. Example: `["jq"]`. |
 | `projects[].driftAudit.changePolicy` | enum: `corrections-only`, `corrections-and-additions`, `judgement-and-flag` | no | `corrections-only` | Which changes the drift and implementation agents make themselves, and which they leave for a human. It works within your registration instructions and never widens them. See [change policies](#change-policies). Example: `corrections-and-additions`. |
 | `projects[].driftAudit.model` | string | no | — | The model of the agent of both workflows, rendered as the `model` of the gh-aw engine: 1 to 128 characters, letters, digits and `._/:=-`, starting with a letter or a digit. The schema only bounds the characters: gh-aw checks the identifier itself when it compiles, and refuses one that it does not accept (a `:` in a plain model name, for example). The implementation workflow takes the model of its drift workflow. Absent: the engine chooses. Example: `opus`. |
+| `projects[].driftAudit.detectionModel` | string | no | — | Threat-detection model for this project's drift and implementation workflows, overriding top-level `detectionModel`, with the same form as `projects[].driftAudit.model`. Absent: inherits top-level `detectionModel`. Example: `detection`. |
+| `projects[].driftAudit.protectedFilesExclude` | array of string | no | `[]` | Additional files or protected dot-folder prefixes (such as `.github/agents/`, `.github/skills/`, `.github/prompts/`) that this project's drift and implementation pull requests may change although gh-aw's protected-files policy would block them. Merged with top-level `protectedFilesExclude` for this project only and never written to `aw.json` or `sdlc-onboard`. Paths exposing `.github/workflows` or bare `.github` are refused. Example: `[".github/agents/"]`. |
 | `projects[].driftAudit.observability` | object | no | — | OpenTelemetry export of this project's drift and implementation workflows. It has the keys of the top-level `observability` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
 | `projects[].driftAudit.budgets` | object | no | — | AI-credit guardrails of this project's drift and implementation workflows. It has the keys of the top-level `budgets` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
 
@@ -313,6 +318,7 @@ An edge follows an upstream repository and delivers its changes to a downstream 
 | `dependencyEdges[].agentSandbox` | object | no | — | What the agent of the edge's cascade workflow has inside its sandbox besides its default list: a base list of commands that read, `git` and `cd` (a mechanical edge also has `command`, `echo` and `node`), and the first word of each import, accept and build command. |
 | `dependencyEdges[].agentSandbox.bashCommands` | array of string | no | `[]` | Executables, as bare names, to add to the bash allowlist of the agent. `curl`, `gh` and `wget` are refused: the agent publishes only through its `create_pull_request` safe output. Example: `["jq"]`. |
 | `dependencyEdges[].model` | string | no | — | The model of the agent of the edge's cascade workflow, rendered as the `model` of the gh-aw engine, with the same form as `projects[].driftAudit.model`. Absent: the engine chooses. Example: `opus`. |
+| `dependencyEdges[].detectionModel` | string | no | — | Threat-detection model for the edge's cascade workflow, overriding top-level `detectionModel`, with the same form as `dependencyEdges[].model`. Absent: inherits top-level `detectionModel`. Example: `detection`. |
 | `dependencyEdges[].observability` | object | no | — | OpenTelemetry export of the edge's cascade workflow. It has the keys of the top-level `observability` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
 | `dependencyEdges[].budgets` | object | no | — | AI-credit guardrails of the edge's cascade workflow. It has the keys of the top-level `budgets` and is laid over it field by field. See [FinOps and observability](#finops-and-observability). |
 | `dependencyEdges[].memoryPack` | boolean or string | no | — | Load an approved [SCNS memory pack](#scns-memory-pack) read-only before the agent of the edge's cascade workflow starts, from the downstream or from the orchestrator: `true` for `.scns/memory-pack.md`, or a path relative to the repository root. `false` or absent loads nothing. Example: `true`. |
@@ -471,3 +477,4 @@ The reconciler also refuses a manifest for these reasons. The rule id is the tex
 | `observability-endpoint-invalid` | an `observability.otlp.endpoint`, at the top level, of a project or of an edge, is not an absolute `http://` or `https://` URL, embeds credentials, or has no hostname that the network allowlist can name (a wildcard, an IP address). |
 | `manifest-expression-opener` | a string contains `${{`. |
 | `manifest-path-invalid` | the manifest is outside the repository, or its path cannot be passed to a workflow step. |
+| `protected-files-workflow-path` | a `protectedFilesExclude` entry (at the top level, in `projects[].driftAudit`, or in `dependencyEdges[]`) names `.github/workflows` or bare `.github` / `.github/*`. |

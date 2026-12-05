@@ -36,8 +36,8 @@ test("AC1: the schema compiles in strict mode and validates the minimal fixture,
   assert.deepEqual(owners, ["acme-labs", "globex-corp"]);
 });
 
-test("AC1: the manifest has only the declared fleet, factory, state, prompt, dedupe, onboarding, observability and budgets keys", () => {
-  assert.deepEqual(Object.keys(schema.properties).sort(), ["budgets", "dedupe", "dependencyEdges", "engineApiKeySecret", "factory", "observability", "onboarding", "projects", "prompts", "protectedFilesExclude", "state"]);
+test("AC1: the manifest has only the declared fleet, factory, state, prompt, dedupe, onboarding, detectionModel, observability and budgets keys", () => {
+  assert.deepEqual(Object.keys(schema.properties).sort(), ["budgets", "dedupe", "dependencyEdges", "detectionModel", "engineApiKeySecret", "factory", "observability", "onboarding", "projects", "prompts", "protectedFilesExclude", "state"]);
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.required, ["projects"]);
 });
@@ -207,11 +207,11 @@ test("AC4: an edge carries every key of AC33 except onBots, plus the policy keys
   }
 });
 
-test("AC21: driftAudit has ten required typed fields and optional agentSandbox, stagedScripts, dedupe, changePolicy, model, observability and budgets", () => {
+test("AC21: driftAudit has ten required typed fields and optional agentSandbox, stagedScripts, dedupe, changePolicy, model, detectionModel, protectedFilesExclude, observability and budgets", () => {
   const audit = schema.definitions.driftAudit;
   const fields = ["enabled", "schedule", "upkeepStrategy", "instructions", "instructionsFile", "knowledgeSources", "buildCommands", "verifyCommands", "draft", "reviewers"];
   assert.deepEqual([...audit.required].sort(), [...fields].sort());
-  assert.deepEqual(Object.keys(audit.properties).sort(), [...fields, "agentSandbox", "stagedScripts", "dedupe", "changePolicy", "model", "observability", "budgets"].sort());
+  assert.deepEqual(Object.keys(audit.properties).sort(), [...fields, "agentSandbox", "stagedScripts", "dedupe", "changePolicy", "model", "detectionModel", "protectedFilesExclude", "observability", "budgets"].sort());
   for (const field of fields) {
     rejectsNaming(mutate(base(), (copy) => delete firstProject(copy).driftAudit[field]), field);
   }
@@ -265,7 +265,9 @@ test("changePolicy is an optional key of driftAudit: one of three policies, corr
 const MODEL_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._/:=-]*$";
 
 test("model is an optional key of driftAudit and of an edge: one to 128 characters from [A-Za-z0-9._/:=-], the first a letter or a digit", () => {
-  for (const [name, node] of [["driftAudit", schema.definitions.driftAudit.properties.model], ["edge", schema.definitions.edge.properties.model]]) {
+  const resolveRef = (node) => (node.$ref ? { ...schema.definitions[node.$ref.replace("#/definitions/", "")], ...node } : node);
+  for (const [name, raw] of [["driftAudit", schema.definitions.driftAudit.properties.model], ["edge", schema.definitions.edge.properties.model]]) {
+    const node = resolveRef(raw);
     assert.deepEqual([node.type, node.minLength, node.maxLength, node.pattern], ["string", 1, 128, MODEL_PATTERN], name);
     assert.equal("default" in node, false, `${name}: no model is rendered unless one is named`);
   }

@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0 a minor release may break the manifest schema; every break is listed under **Breaking**, with the steps to follow under **Migration**.
 
+## [0.3.1] - 2026-12-05
+
+Patch release fixing the Copilot SDK startup crash in drift and implementation workflows and adding fine-grained upkeep controls for model separation, per-project protected-file exclusions, and clean code-quality scanning. Every new manifest key is optional and backwards-compatible with `0.3.0`.
+
+### Fixed
+
+- **Copilot SDK workflows (`drift-*` and `implement-*`) no longer crash with `Cannot find module 'undici'`.** `gh-aw` installs `@github/copilot-sdk` and `undici` into `${GITHUB_WORKSPACE}/node_modules` before `pre-agent-steps`, and the factory install step's `npm ci --ignore-scripts` previously wiped `node_modules` and deleted them before the SDK driver started. Workflows running with `engine.copilot-sdk: true` now stash pre-existing `node_modules` into `${RUNNER_TEMP}` across `npm ci --ignore-scripts` and merge missing packages (`undici`, `@github/copilot-sdk`, scoped packages, and `.bin` entries) back without overwriting workspace lockfile dependencies.
+- **`sdlc-onboard.md` no longer inherits broad top-level `protectedFilesExclude` lists.** Because `gh-aw v1.2.2` merges `aw.json`'s `protected_files.exclude` into every compiled handler, `sdlc-onboard.md` now pins `protected-files: { policy: blocked, exclude: [] }` and explicit `allowed-files` (`["*.yaml", "*.yml", "instructions/**"]`, plus the manifest's path when it lives in a subdirectory), keeping `package.json` and other target files unreachable from onboarding PRs.
+- **`src/drift/scan-code-quality.mjs` skips vendored libraries, built static assets, and minified/generated bundles.** Directories such as `vendor`, `third_party`, `third-party`, `bower_components`, `jspm_packages`, `dist-catalog`, `obj`, `.next`, `.nuxt`, `.svelte-kit`, `.astro`, `.playwright`, `.sandbox`, `.turbo`, `.vite`, and `storybook-static`, vendored static paths (`wwwroot/{lib,scripts,dist,vendor}`, `{public,static}/**/assets`, `bin/{Debug,Release}`), `*.min.*`, `*.bundle.*`, `*.d.ts`, `*.generated.*` / `*.g.*` / `*.designer.*`, and single-line compiled bundles are skipped so the 25-item work list reflects first-party source code.
+
+### Added
+
+- **`projects[].driftAudit.protectedFilesExclude`**: per-project exclusions (including specific protected dot-folder prefixes such as `.github/agents/`, `.github/skills/`, and `.github/prompts/`) merged with top-level `protectedFilesExclude` on that project's `drift-*` and `implement-*` workflows only, never leaking into `aw.json`, `sdlc-onboard.md`, other projects, or cascade edges.
+- **`protected-files-workflow-path` validation rule**: refuses any `protectedFilesExclude` entry (at top level, project, or edge) that exposes `.github/workflows` or bare `.github` / `.github/*`, preserving the non-negotiable workflow-modification barrier.
+- **`detectionModel`** (at top level, `projects[].driftAudit.detectionModel`, and `dependencyEdges[].detectionModel`): renders `safe-outputs.threat-detection.engine: { id, model }` using the workflow's active engine id so a high-capability `model` (such as `opus`) on the agent job can pair with a dedicated threat-detection model (such as `detection`) without exceeding `detectionMaxAiCredits`.
+
+### Changed
+
+- **Drift operating rules clarify the open-PR skip carve-out:** when registration instructions explicitly keep protected-file proposals out of `## Recommended` (reporting them as ready-to-apply diffs in another section), the agent follows those instructions without creating a handoff loop.
+
 ## [0.3.0] - 2026-12-03
 
 A new kind of module is onboarded from a data-only marker file, the generated workflows can export OpenTelemetry spans and cap the AI credits that they use, the onboarding workflow runs its command itself, a failed install no longer loses the failure issue, and the two upkeep strategies that were only a paragraph of guidance now build a work list from the target checkout. The gh-aw floor moves to 1.2.2, which breaks the reconcile request. Every new manifest key is optional.

@@ -152,7 +152,8 @@ test("AC57: a change to protectedFilesExclude updates aw.json and every handler 
     const delta = changes(before, listing(workspace));
     assert.ok(delta.changed.includes(`${W}/aw.json`));
     assert.ok(delta.changed.includes(`${W}/drift-docs-site.md`));
-    assert.ok(delta.changed.includes(`${W}/sdlc-onboard.md`));
+    assert.ok(delta.changed.includes(`${W}/implement-docs-site.md`));
+    assert.equal(delta.changed.includes(`${W}/sdlc-onboard.md`), false, "sdlc-onboard stays isolated from top-level protectedFilesExclude");
     assert.equal(delta.changed.includes(`${W}/cascade-router.yml`), false, "the router is unaffected");
     assert.deepEqual(delta.created, []);
     assert.deepEqual(delta.removed, []);

@@ -52,11 +52,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import YAML from "yaml";
+import { PRESERVE_SDK_NPM_CI } from "../src/reconcile.mjs";
 
 const ENGINE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKFLOWS = ".github/workflows";
 const WS = "$GITHUB_WORKSPACE";
 const INSTALL_COMMAND = "npm ci --ignore-scripts";
+const INSTALL_COMMANDS = new Set([INSTALL_COMMAND, PRESERVE_SDK_NPM_CI]);
 const MASK = "<masked>";
 
 export const STAGES = Object.freeze({
@@ -116,8 +118,8 @@ export function canonical(doc) {
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const clone = (value) => structuredClone(value);
-/** The plain install step of a job, exactly `- run: npm ci --ignore-scripts` (the install of the target's dependencies has a name and a directory, so it is not one). */
-const isBareInstall = (step) => isObject(step) && Object.keys(step).length === 1 && step.run === INSTALL_COMMAND;
+/** The plain install step of a job: `- run: npm ci --ignore-scripts`, or the Copilot SDK-preserving variant in drift/implement agent jobs (the install of the target's dependencies has a name and a directory, so it is not one). */
+const isBareInstall = (step) => isObject(step) && Object.keys(step).length === 1 && INSTALL_COMMANDS.has(step.run);
 
 function* strings(node) {
   if (typeof node === "string") yield node;
@@ -370,7 +372,8 @@ function normalizeNode(node, rel, context, trail = []) {
       const steps = value.map((item, index) => normalizeNode(item, rel, context, [...trail, key, index]));
       if (needsInstall) {
         context.counts.D4a += 1;
-        steps.unshift({ run: INSTALL_COMMAND });
+        const installRun = isObject(node.engine) && node.engine["copilot-sdk"] === true ? PRESERVE_SDK_NPM_CI : INSTALL_COMMAND;
+        steps.unshift({ run: installRun });
       }
       out[key] = finishSteps(steps, context, [...trail, key]);
     } else {
@@ -387,8 +390,8 @@ const sortKeys = (value) => (Array.isArray(value) ? value.map(sortKeys) : isObje
 /** A compiled agent job keeps the steps of pre-agent-steps among its own: this is the array of a lock that the D4a rule looks at. */
 const COMPILED_AGENT_STEPS = "jobs/agent/steps";
 
-/** The array with the factory auth taken out again: the token steps go, and each install step with git rewrites is the plain one. */
-const collapseAuth = (steps) => steps.filter((step) => step?.id !== "factory_token").map((step) => (isObject(step) && step.name === "Install the factory" && step.run === INSTALL_COMMAND ? { run: INSTALL_COMMAND } : step));
+/** The array with the factory auth taken out again: the token steps go, and each install step with git rewrites becomes its plain install command. */
+const collapseAuth = (steps) => steps.filter((step) => step?.id !== "factory_token").map((step) => (isObject(step) && step.name === "Install the factory" && INSTALL_COMMANDS.has(step.run) ? { run: step.run } : step));
 
 /** The token step and the install step that follows it, in the order that an array holds them. */
 function authPairs(steps) {
@@ -401,7 +404,7 @@ function authPairs(steps) {
 
 /**
  * True for a token step and an install step that are what a private factory renders: a token for one repository with contents: read and nothing else, and
- * the plain install command with the git rewrites in its own environment. A step that asks for more, or an install that does something else, is not auth.
+ * one of the factory install commands with the git rewrites in its own environment. A step that asks for more, or an install that does something else, is not auth.
  */
 function isFactoryAuth([token, install]) {
   const permissions = Object.keys(token.with ?? {}).filter((key) => key.startsWith("permission-"));
@@ -411,7 +414,7 @@ function isFactoryAuth([token, install]) {
     token.with["permission-contents"] === "read" &&
     typeof token.with.repositories === "string" &&
     !token.with.repositories.includes(",") &&
-    install.run === INSTALL_COMMAND &&
+    INSTALL_COMMANDS.has(install.run) &&
     isObject(install.env) &&
     Number(install.env.GIT_CONFIG_COUNT) > 0
   );
@@ -426,11 +429,13 @@ function insertLearnedInstall(items, afterArray, context) {
   const collapsed = collapseAuth(afterArray);
   if (collapsed.length !== items.length + 1) return items;
   const target = JSON.stringify(collapsed);
-  for (let index = 0; index <= items.length; index += 1) {
-    const candidate = [...items.slice(0, index), { run: INSTALL_COMMAND }, ...items.slice(index)];
-    if (JSON.stringify(candidate) === target) {
-      context.counts.D4a += 1;
-      return candidate;
+  for (const run of INSTALL_COMMANDS) {
+    for (let index = 0; index <= items.length; index += 1) {
+      const candidate = [...items.slice(0, index), { run }, ...items.slice(index)];
+      if (JSON.stringify(candidate) === target) {
+        context.counts.D4a += 1;
+        return candidate;
+      }
     }
   }
   return items;
@@ -438,8 +443,8 @@ function insertLearnedInstall(items, afterArray, context) {
 
 /**
  * D4b: each plain install step of an array becomes the token step and the install step that the after side holds at the same place. The compiler orders the keys
- * of a step differently in the agent job and in a custom job, so the pairs are taken site by site; every one of them has to be factory auth, and to equal the
- * first pair that was taken except for the order of its keys.
+ * of a step differently in the agent job and in a custom job, so the pairs are taken site by site; every one of them has to be factory auth, keep the same install
+ * command as the plain step it replaces, and equal the first pair that was taken except for the order of its keys and whether the install preserves the Copilot SDK.
  */
 function finishSteps(items, context, trail) {
   let steps = items;
@@ -451,8 +456,8 @@ function finishSteps(items, context, trail) {
   return steps.flatMap((item) => {
     if (!isBareInstall(item) || next >= pairs.length) return [item];
     const pair = pairs[next];
-    const shape = JSON.stringify(sortKeys(pair));
-    if (!isFactoryAuth(pair) || (context.canonicalAuth !== null && context.canonicalAuth !== shape)) return [item];
+    const shape = JSON.stringify(sortKeys([pair[0], { ...pair[1], run: "<install>" }]));
+    if (!isFactoryAuth(pair) || pair[1].run !== item.run || (context.canonicalAuth !== null && context.canonicalAuth !== shape)) return [item];
     context.canonicalAuth = shape;
     next += 1;
     context.counts.D4b += 1;
