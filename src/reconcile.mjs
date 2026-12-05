@@ -749,7 +749,9 @@ function validateSemantics(manifest, request, context) {
     }
   });
 
-  // Convert a gh-aw path glob to a RegExp matching actions/setup/js/glob_pattern_helpers.cjs (case-insensitive for defense-in-depth).
+  // Exact prefix-compatibility check for gh-aw's globPatternToRegex (actions/setup/js/glob_pattern_helpers.cjs):
+  // returns true iff L(pattern) intersects {".github", ".github/workflows"} U (".github/workflows/" . Sigma*),
+  // closing all glob spellings (including /**.yaml, /.github/**.yaml, /.**.yaml, /.github**.yaml, /.github/**x.yml).
   const globToRegex = (pattern) => {
     const escaped = pattern
       .replace(/\\/g, "\\\\")
@@ -758,22 +760,51 @@ function validateSemantics(manifest, request, context) {
       .replace(/\*\*|\*/g, (token) => (token === "**" ? ".*" : "[^/]*"));
     return new RegExp(`^${escaped}$`, "i");
   };
+  const WORKFLOW_PREFIX = ".github/workflows/";
+  const matchesWorkflowPrefix = (pattern) => {
+    const tokens = [];
+    for (let i = 0; i < pattern.length; i += 1) {
+      if (pattern[i] === "*" && pattern[i + 1] === "*") {
+        tokens.push("**");
+        i += 1;
+      } else {
+        tokens.push(pattern[i].toLowerCase());
+      }
+    }
+    let reachable = new Set([0]);
+    for (const token of tokens) {
+      const next = new Set();
+      for (const pos of reachable) {
+        if (pos === WORKFLOW_PREFIX.length) return true;
+        if (token === "**") return true;
+        if (token === "*") {
+          for (let k = pos; k <= WORKFLOW_PREFIX.length; k += 1) {
+            if (k > pos && WORKFLOW_PREFIX[k - 1] === "/") break;
+            next.add(k);
+          }
+        } else if (WORKFLOW_PREFIX[pos] === token) {
+          next.add(pos + 1);
+        }
+      }
+      if (next.has(WORKFLOW_PREFIX.length)) return true;
+      if (next.size === 0) return false;
+      reachable = next;
+    }
+    return reachable.has(WORKFLOW_PREFIX.length);
+  };
   // Protected-files exclusions must never expose .github/workflows or the entire .github/ folder (allow-workflows is forbidden, AC65).
   const forbidsProtectedWorkflow = (entry) => {
-    const stripped = entry.replace(/^\/+/, "").replace(/\/+$/, "");
+    const stripped = entry
+      .replace(/^\/+/, "")
+      .replace(/\/+/g, "/")
+      .split("/")
+      .filter((part) => part !== ".")
+      .join("/")
+      .replace(/\/+$/, "");
     if (stripped === "") return true;
-    const parts = stripped.replace(/\/+/g, "/").split("/").filter((part) => part !== ".");
-    if (parts.length === 0) return true;
-    const head = globToRegex(parts[0]);
-    if (parts.length === 1) {
-      return head.test(".github") || head.test(".github/workflows") || head.test(".github/workflows/ci.yml");
-    }
-    if (head.test(".github/workflows") || head.test(".github/workflows/ci.yml")) return true;
-    if (head.test(".github")) {
-      const second = globToRegex(parts[1]);
-      if (second.test("workflows") || second.test("workflows/ci.yml")) return true;
-    }
-    return false;
+    const exact = globToRegex(stripped);
+    if (exact.test(".github") || exact.test(".github/workflows")) return true;
+    return matchesWorkflowPrefix(stripped);
   };
   // gh-aw v1.2.2 compiles unrooted trailing-slash dot-folder entries into protected_dot_folder_excludes and matches only the
   // first path segment (e.g. ".github"), so multi-segment prefixes like ".github/agents/" silently match nothing at runtime.
@@ -2984,11 +3015,15 @@ function renderOnboard(ctx) {
   const finops = finopsOf(ctx);
   // Restrict onboarding PRs strictly to manifest YAML, instructions/**, and any existing project's custom instructionsFile,
   // so top-level protectedFilesExclude entries written to aw.json cannot open package.json or unrelated files to onboarding PRs.
+  const normalizeRel = (file) => file.replace(/\/+/g, "/").replace(/^(?:\.\/)+/, "");
   const existingInstructionFiles = (ctx.manifest.projects ?? [])
     .map((project) => project.driftAudit?.instructionsFile)
-    .filter((file) => typeof file === "string" && file.length > 0 && !file.startsWith("instructions/"));
+    .filter((file) => typeof file === "string" && file.length > 0)
+    .map(normalizeRel)
+    .filter((file) => file.length > 0 && !file.startsWith("instructions/"));
+  const manifestAllowed = normalizeRel(ctx.manifestPath);
   const allowedFiles = uniqueSorted([
-    ...(ctx.manifestPath.includes("/") ? [ctx.manifestPath] : []),
+    ...(manifestAllowed.includes("/") ? [manifestAllowed] : []),
     ...existingInstructionFiles,
     "*.yaml",
     "*.yml",

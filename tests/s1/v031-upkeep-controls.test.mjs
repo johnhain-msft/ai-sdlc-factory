@@ -86,13 +86,13 @@ test("v0.3.1 render: driftAudit.protectedFilesExclude merges with top-level excl
   assert.deepEqual(onboardPr["allowed-files"], ["*.yaml", "*.yml", "instructions/**"], "sdlc-onboard restricts PRs to manifest YAML and instructions/**");
 });
 
-test("v0.3.1 render: sdlc-onboard includes a nested manifestPath and existing non-instructions/ instructionsFile paths in allowed-files", (t) => {
+test("v0.3.1 render: sdlc-onboard includes a nested manifestPath and existing non-instructions/ instructionsFile paths (normalized) in allowed-files", (t) => {
   const work = createWorkspace(t, {
     files: {
       "docs/upkeep/docs-site.md": "# Custom instructions location\n",
       "ops/fleet.yaml": fs
         .readFileSync(fileURLToPath(new URL("../fixtures/gate-fleet/sdlc.yaml", import.meta.url)), "utf8")
-        .replace("instructionsFile: null", "instructionsFile: docs/upkeep/docs-site.md"),
+        .replace("instructionsFile: null", "instructionsFile: ./docs//upkeep/docs-site.md"),
     },
   });
   const result = renderFleet(referenceRequest({ manifestPath: "ops/fleet.yaml" }), { cwd: work.dir });
@@ -122,6 +122,12 @@ test("v0.3.1 semantics: protectedFilesExclude refuses .github/workflows, bare .g
     "/.github/*/deploy.yml",
     "/.github/w*/*",
     "/.github/work**",
+    "/.github/**.yaml",
+    "/**.yaml",
+    "**.yaml",
+    "/.**.yaml",
+    "/.github**.yaml",
+    "/.github/**x.yml",
     "/.github//workflows/ci.yml",
     "/.*/workflows/*",
     "/.*/**",
