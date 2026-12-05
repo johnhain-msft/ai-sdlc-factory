@@ -337,10 +337,14 @@ test("AC15: a checkout with nothing to report has the three sections, each sayin
 });
 
 test("v0.3.1: scan-code-quality skips vendored directories, minified/bundled files, declaration files and single-line compiled bundles while still scanning real source files", async () => {
+  const realSource = "export function run() { try { work(); } catch (e) {} }\n";
+  const realTest = 'import { run } from "../src/real.js";\nimport "../src/e.g.ts";\nrun();\n';
+  const egSource = "export const ok = 1;\n";
   const singleLineBundle = `/* bundle */${"var a=1;".repeat(600)}try{x()}catch(e){}\n`;
   const workspace = checkoutWith({
-    "src/real.js": "export function run() { try { work(); } catch (e) {} }\n",
-    "tests/real.test.js": 'import { run } from "../src/real.js";\nrun();\n',
+    "src/real.js": realSource,
+    "src/e.g.ts": egSource,
+    "tests/real.test.js": realTest,
     // Vendored & built-output directories (should be skipped completely)
     "dotnet/ContosoUniversity.Web/wwwroot/Scripts/jquery-3.7.0.js": "try { a(); } catch (e) {}\n",
     "dotnet/ContosoUniversity.Web/wwwroot/Scripts/jquery-3.7.0.min.js": "try{a()}catch(e){}\n",
@@ -357,6 +361,7 @@ test("v0.3.1: scan-code-quality skips vendored directories, minified/bundled fil
     "scripts/widget.min.js": "try{f()}catch(e){}\n",
     "scripts/widget.bundle.js": "try{g()}catch(e){}\n",
     "src/generated.d.ts": "// TODO: generated\n",
+    "dotnet/App/Form.g.cs": "try { h(); } catch (e) {}\n",
     "assets/compiled-unnamed.js": singleLineBundle,
   });
   const result = await scan(workspace);
@@ -367,5 +372,10 @@ test("v0.3.1: scan-code-quality skips vendored directories, minified/bundled fil
     ["empty-catch src/real.js:1"],
     `only real source findings should appear, got: ${JSON.stringify(report.items)}`,
   );
-  assert.equal(report.scanned.files, 2, "only src/real.js and tests/real.test.js are scanned");
+  assert.equal(report.scanned.files, 3, "only src/real.js, src/e.g.ts, and tests/real.test.js are scanned");
+  assert.equal(
+    report.scanned.bytes,
+    Buffer.byteLength(realSource) + Buffer.byteLength(egSource) + Buffer.byteLength(realTest),
+    "minified-skipped files do not inflate scanned.bytes",
+  );
 });

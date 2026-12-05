@@ -428,7 +428,7 @@
           "$ref": "#/definitions/modelName"
         },
         "protectedFilesExclude": {
-          "description": "Optional: basenames, path prefixes or '/'-rooted exact paths or globs that this project's drift and implementation pull requests exclude from the protected-files policy, merged with the top-level protectedFilesExclude (deduplicated and sorted). Never reaches aw.json, sdlc-onboard.md or other projects.",
+          "description": "Optional: basenames, single-segment dot-folder prefixes or '/'-rooted exact paths or globs (e.g. '/.github/agents/**') that this project's drift and implementation pull requests exclude from the protected-files policy, merged with the top-level protectedFilesExclude (deduplicated and sorted). Never reaches aw.json, sdlc-onboard.md or other projects.",
           "type": "array",
           "default": [],
           "items": { "$ref": "#/definitions/protectedFilesEntry" }

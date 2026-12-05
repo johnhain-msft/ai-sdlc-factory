@@ -90,7 +90,8 @@ const isTestFile = (file) => {
 const isGenerated = (file) =>
   /\.(?:min|bundle)\.[a-z0-9]+$/i.test(baseOf(file)) ||
   /\.d\.[cm]?ts$/i.test(baseOf(file)) ||
-  /\.(?:generated|g|designer)\.[a-z0-9]+$/i.test(baseOf(file));
+  /\.generated\.[a-z0-9]+$/i.test(baseOf(file)) ||
+  /\.(?:g|designer)\.(?:cs|vb)$/i.test(baseOf(file));
 const isVendoredStaticPath = (file) =>
   /(?:^|\/)wwwroot\/(?:lib|scripts|dist|vendor)(?:\/|$)/i.test(file) ||
   /(?:^|\/)(?:public|static)\/(?:[^/]+\/)*(?:assets|vendor|dist|build)(?:\/|$)/i.test(file) ||
@@ -276,6 +277,7 @@ export function scanCodeQuality(root, { fs = nodeFs, maxItems = DEFAULT_MAX_ITEM
   const imports = { exact: new Set(), suffix: new Map() };
   const skipped = [];
   let scanned = 0;
+  let readBytes = 0;
   let bytes = 0;
   let stopped = null;
   for (const file of walk.files) {
@@ -290,8 +292,8 @@ export function scanCodeQuality(root, { fs = nodeFs, maxItems = DEFAULT_MAX_ITEM
       skipped.push(file);
       continue;
     }
-    bytes += data.length;
-    if (bytes > MAX_TOTAL_BYTES) {
+    readBytes += data.length;
+    if (readBytes > MAX_TOTAL_BYTES) {
       stopped = `the source files add up to more than ${MAX_TOTAL_BYTES} bytes: the scan stopped at ${file}, so the files after it (by path) were not scanned`;
       break;
     }
@@ -302,6 +304,7 @@ export function scanCodeQuality(root, { fs = nodeFs, maxItems = DEFAULT_MAX_ITEM
     }
     const normalized = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
     if (isMinifiedContent(normalized)) continue;
+    bytes += data.length;
     scanned += 1;
     scanText(normalized, (category, line, detail) => findings.push({ category, path: file, line, detail }));
     if (COVERAGE_EXTENSIONS.has(extensionOf(file))) {
