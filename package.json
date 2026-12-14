@@ -3,7 +3,7 @@
   "version": "0.3.1",
   "private": true,
   "description": "Declarative fleet manifest, security-policy renderer, pipeline reconciler, bootstrap and onboarding CLIs for a gh-aw based AI SDLC orchestrator.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=22"
