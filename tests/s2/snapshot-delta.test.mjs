@@ -345,3 +345,30 @@ test("AC42: an older page that adds no new entry ends the read (github.blog serv
     workspace.cleanup();
   }
 });
+
+test("a cited page that redirects to a host that the agent cannot reach is reported with the remedy of a citation, and one that stays on a cited host is not", async () => {
+  const workspace = workspaceWith();
+  try {
+    const out = workspace.out("redirected");
+    // fetch reports the URL that a request ended at after its redirects
+    const movedTo = (url, page) => Object.defineProperty(new Response(page, { status: 200, headers: { "content-type": "text/html" } }), "url", { value: url });
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === FEED) return { status: 200, headers: { "content-type": "application/rss+xml" }, body: feedOf([item("one", "One", 10)]) };
+      if (entry.url === `${DOCS}/a`) return movedTo("https://learn.example.test/a", DOCS_V1[`${DOCS}/a`]);
+      if (entry.url === `${DOCS}/b`) return movedTo(`${DOCS}/b/`, DOCS_V1[`${DOCS}/b`]);
+      return { status: 404, body: "missing" };
+    });
+    const result = await invoke(run, args(workspace, out), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    assert.deepEqual(manifest.citedPages.pages.map((page) => [page.url, page.state, page.finalUrl ?? null]), [[`${DOCS}/a`, "ok", "https://learn.example.test/a"], [`${DOCS}/b`, "ok", `${DOCS}/b/`]]);
+    const line = `${DOCS}/a redirects to https://learn.example.test/a, on learn.example.test, which the agent cannot reach: it cannot open this cited page or the pages that it links to through the redirect. Cite the page on learn.example.test instead, or add learn.example.test to citedPages.hosts.`;
+    assert.ok(manifest.limitations.includes(line), JSON.stringify(manifest.limitations));
+    assert.equal(manifest.limitations.filter((entry) => entry.includes("redirects to")).length, 1, "the redirect within the cited host is no limitation");
+    assert.ok(result.stdout.split("\n").includes(`::warning::${line}`), result.stdout);
+    assert.deepEqual(readJson(path.join(out, "sources", "changes.json")).unreachableRedirects, [{ url: `${DOCS}/a`, finalUrl: "https://learn.example.test/a", host: "learn.example.test", cited: true }]);
+    assert.ok(fs.readFileSync(path.join(out, "sources", "changes.md"), "utf8").includes(`## Redirects that the agent cannot follow (1)\n\n- ${line}\n`));
+  } finally {
+    workspace.cleanup();
+  }
+});

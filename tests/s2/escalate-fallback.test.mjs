@@ -16,7 +16,7 @@ import { DRIFT_KEYS, PRESET_ROOT, readWorkflow, referenceRequest } from "./helpe
 
 const STATE_WRITE_PHRASES = ["gh variable", "gh secret", "actions/variables"];
 const WORKFLOWS = DRIFT_KEYS.flatMap((key) => [`drift-${key}`, `implement-${key}`]);
-const ENV_KEYS = ["GH_TOKEN", "WORKFLOW_ID", "TARGET_REPO", "CORRELATION_ID", "RUN_URL"];
+const ENV_KEYS = ["GH_TOKEN", "WORKFLOW_ID", "TARGET_REPO", "CORRELATION_ID", "RUN_URL", "PUBLICATION_ERROR"];
 const stepsOf = (id) => readWorkflow(`${id}.md`).frontmatter.jobs.escalate_failure.steps;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -82,7 +82,7 @@ test("AC12: the committed workflows are what is rendered, and the factory's esca
     const rendered = frontmatterOf(result.files.get(`.github/workflows/${id}.md`)).jobs.escalate_failure.steps;
     assert.deepEqual(rendered, stepsOf(id), id);
     const main = rendered.at(-2);
-    assert.match(main.run, /escalate-gate-failure\.mjs" --workflow-id "\$WORKFLOW_ID" --target-repo "\$TARGET_REPO" --correlation-id "\$CORRELATION_ID" --run-url "\$RUN_URL"$/);
+    assert.match(main.run, /escalate-gate-failure\.mjs" --workflow-id "\$WORKFLOW_ID" --target-repo "\$TARGET_REPO" --correlation-id "\$CORRELATION_ID" --run-url "\$RUN_URL" --publication-error "\$PUBLICATION_ERROR"$/);
   }
 });
 

@@ -2,10 +2,10 @@
 // Failure escalation of every drift workflow (SPEC-02 AC30, AC32).
 //
 //   node "$GITHUB_WORKSPACE/src/drift/escalate-gate-failure.mjs" --workflow-id "$WORKFLOW_ID" \
-//     --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL"
+//     --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL" --publication-error "$PUBLICATION_ERROR"
 //
 // It runs in the escalate_failure job of the orchestrator repository when the agent job failed (a gate of post-steps, or
-// any earlier failure), with the job's GITHUB_TOKEN (GH_TOKEN or GITHUB_TOKEN), issues: write and actions: read. It opens one issue in the
+// any earlier failure) or safe_outputs did (a push that the target repository refused, SPEC-02 AC31), with the job's GITHUB_TOKEN (GH_TOKEN or GITHUB_TOKEN), issues: write and actions: read. It opens one issue in the
 // repository named by GITHUB_REPOSITORY, labelled sdlc-gate-failure and titled "[sdlc-failure] <workflowId> (<targetRepo>)",
 // or, when an open issue with that title already exists, updates it: the same failure of the same workflow on the same
 // target never opens a second one. The body names the failing command, the run URL and the correlation id, counts the
@@ -17,9 +17,12 @@
 // one that may be further down, and an unknown state is never "no issue yet".
 //
 // The failing command is --failing-command when given. Otherwise it is looked up as the first failed step of the agent
-// job of the run (post-steps are named by their command); that lookup needs the actions: read permission, which the
+// job of the run (post-steps are named by their command), or, when no step of the agent job failed, of the safe_outputs job; that lookup needs the actions: read permission, which the
 // escalate_failure job is given (a private repository refuses the read without it). A refusal or a run that cannot be found
 // leaves the command "not determined" and the run URL stays the pointer; a rate limit that outlasts the retries fails the step.
+//
+// The publication error is --publication-error: the code_push_failure_errors output of safe_outputs, the error of each push that the target
+// refused. It is the remote's text, so the job passes it through the environment; when it is not empty the body quotes it on one line.
 //
 // The correlation id is --correlation-id when given. A scheduled run has no dispatch input, so the argument is empty, and the id is then the one
 // that prepare-run derived for the same run, `run-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>` (the attempt is 1 when the variable is not set; the
@@ -37,6 +40,7 @@ const OPTIONS = {
   "correlation-id": { type: "string" },
   "run-url": { type: "string" },
   "failing-command": { type: "string" },
+  "publication-error": { type: "string" },
   label: { type: "string" },
   "api-url": { type: "string" },
   "max-retries": { type: "string" },
@@ -61,6 +65,9 @@ const inline = (value, limit = 300) => {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 };
 
+/** A value for a cell of the issue's table: a `|` would end the cell, even inside a code span, so it is escaped there (and only there). */
+const cell = (value) => String(value).replace(/\|/g, "\\|");
+
 const timestamp = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
 /** The history lines and the occurrence count of a body that this script wrote earlier. */
@@ -73,8 +80,9 @@ export function readEarlierBody(body) {
   return { history, occurrences: count ? Number(count[1]) : history.length };
 }
 
-export function composeBody({ workflowId, targetRepo, failingCommand, runUrl, correlationId, nowMs, earlier }) {
+export function composeBody({ workflowId, targetRepo, failingCommand, publicationError = "", runUrl, correlationId, nowMs, earlier }) {
   const command = failingCommand ? `\`${inline(failingCommand)}\`` : "not determined (see the run)";
+  const publication = String(publicationError ?? "").trim();
   const link = runUrl ? runUrl : "not provided";
   const correlation = correlationId ? `\`${inline(correlationId, 128)}\`` : "none";
   const entry = `- ${timestamp(nowMs)} — ${runUrl ? `[run](${runUrl})` : "run not provided"} — correlation id ${correlation} — failing command: ${command}`;
@@ -82,13 +90,14 @@ export function composeBody({ workflowId, targetRepo, failingCommand, runUrl, co
   const occurrences = (earlier?.occurrences ?? 0) + 1;
   return [
     `<!-- ${MARKER} workflow=${workflowId} target=${targetRepo} -->`,
-    `The \`${workflowId}\` workflow failed for \`${targetRepo}\`. The usual cause is a verification gate, which fails the run before any pull request is opened; the failing command is named below when it could be determined.`,
+    `The \`${workflowId}\` workflow failed for \`${targetRepo}\`. A verification gate fails the run before any pull request is opened, and a push that the target repository refuses fails it as well; the failing command, and the error of a refused push, are named below when they could be determined.`,
     "",
     "| | |",
     "|---|---|",
     `| Workflow | \`${workflowId}\` |`,
     `| Target repository | \`${targetRepo}\` |`,
-    `| Failing command | ${command} |`,
+    `| Failing command | ${cell(command)} |`,
+    ...(publication === "" ? [] : [`| Publication error | \`${cell(inline(publication, 600))}\` |`]),
     `| Run | ${link} |`,
     `| Correlation id | ${correlation} |`,
     `| Last failure | ${timestamp(nowMs)} |`,
@@ -112,9 +121,14 @@ async function findFailingStep(client, central, runId) {
     if (!(error instanceof GitHubApiError) || error.rateLimited) throw error;
     return null;
   }
-  const agent = (Array.isArray(jobs?.jobs) ? jobs.jobs : []).find((job) => job?.name === "agent" && job?.conclusion === "failure");
-  const step = (Array.isArray(agent?.steps) ? agent.steps : []).find((candidate) => candidate?.conclusion === "failure");
-  return typeof step?.name === "string" && step.name !== "" ? step.name : null;
+  const list = Array.isArray(jobs?.jobs) ? jobs.jobs : [];
+  // a gate of the agent job, else a step of safe_outputs: a push that the target refused fails it, and no step of the agent did (SPEC-02 AC31)
+  for (const name of ["agent", "safe_outputs"]) {
+    const job = list.find((candidate) => candidate?.name === name && candidate?.conclusion === "failure");
+    const step = (Array.isArray(job?.steps) ? job.steps : []).find((candidate) => candidate?.conclusion === "failure");
+    if (typeof step?.name === "string" && step.name !== "") return step.name;
+  }
+  return null;
 }
 
 function wholeNumber(value, label, fallback) {
@@ -170,6 +184,7 @@ export async function run(argv, ioInput = {}) {
       workflowId,
       targetRepo,
       failingCommand,
+      publicationError: String(flags["publication-error"] ?? ""),
       runUrl,
       correlationId,
       nowMs: io.now(),

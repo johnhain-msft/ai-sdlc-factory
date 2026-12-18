@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PRESERVE_SDK_NPM_CI } from "../../src/reconcile.mjs";
 import { STRATEGY_SCANNERS } from "../../src/lib/upkeep-strategies.mjs";
-import { abs, customJobsOf, DRIFT_KEYS, driftPreset, driftWorkflow, factoryScriptPath, presetManifest, readText, renderedVerifyCommands } from "./helpers/fixtures.mjs";
+import { abs, customJobsOf, DRIFT_KEYS, driftPreset, driftWorkflow, factoryScriptPath, implementWorkflow, presetManifest, readText, renderedVerifyCommands, WORKFLOWS } from "./helpers/fixtures.mjs";
 
 const TWELVE_KEYS = ["checkout", "concurrency", "engine", "jobs", "mcp-servers", "network", "on", "permissions", "post-steps", "pre-agent-steps", "safe-outputs", "tools"];
 const hostnamesOf = (project) => [
@@ -133,4 +133,25 @@ for (const key of DRIFT_KEYS) {
 
 test("AC3: no network.allowed entry of any drift workflow contains a wildcard", () => {
   for (const key of DRIFT_KEYS) for (const entry of driftWorkflow(key).frontmatter.network.allowed) assert.doesNotMatch(entry, /\*/, `${key}: ${entry}`);
+});
+
+test("AC13: the prompt of every drift and implementation workflow names the shell allowlist that its lock compiles, and routes file work to the built-in tools", () => {
+  // a live run: the agent inspected through loops and pipelines with python3, xargs, tr and cp, Copilot refused each call (it runs with
+  // --no-ask-user), and the repeated refusals ended the run before it published anything. The list that counts is the one that the lock passes to
+  // Copilot (--allow-tool shell(...)), to which gh-aw adds commands of its own: a gh-aw that changes them fails this test
+  for (const key of DRIFT_KEYS) {
+    for (const [kind, { frontmatter, body }] of [["drift", driftWorkflow(key)], ["implement", implementWorkflow(key)]]) {
+      const listed = /The shell runs only these commands: ((?:`[^`]+`(?:, )?)+)\./.exec(body)?.[1];
+      assert.ok(listed, `${kind}-${key}: the prompt names the allowlist`);
+      const servers = new Set(["github", "safeoutputs", ...Object.keys(frontmatter["mcp-servers"] ?? {})]);
+      const compiled = [...new Set([...readText(abs(WORKFLOWS, `${kind}-${key}.lock.yml`)).matchAll(/^\s*# --allow-tool shell\(([^)]+)\)\s*$/gm)].map((match) => match[1].split(/[ :]/)[0]).filter((word) => !servers.has(word)))].sort();
+      assert.deepEqual([...listed.matchAll(/`([^`]+)`/g)].map((match) => match[1]), compiled, `${kind}-${key}: exactly the commands that the lock allows`);
+      assert.ok(
+        body.includes(
+          'Every command of a pipeline or a loop must be one of them, and a command substitution inside a quoted string, such as `echo "$(grep ...)"`, has been refused even when every command in it is on the list. Do not retry a refused call or a variant of it: repeated refusals end the run before anything is published. Read, list and search files with the built-in `view`, `glob` and `grep` tools, and write them with the edit tool.',
+        ),
+        `${kind}-${key}`,
+      );
+    }
+  }
 });

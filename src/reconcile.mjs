@@ -1150,6 +1150,37 @@ function bashTool(ctx, commands) {
   return BASH_ALLOWLIST_ENGINES.has(engineSection(ctx, { sdk: false }).id) ? bashAllowlist(commands) : ["*"];
 }
 
+/** The bash allowlist of the agent of a drift workflow, which its implementation workflow shares. */
+function driftBash(ctx, audit) {
+  return bashTool(ctx, [...DRIFT_BASH, ...audit.buildCommands, ...agentSandboxOf(audit).bashCommands]);
+}
+
+/**
+ * The commands that gh-aw v1.2.2 adds to every bash allowlist that it compiles for Copilot (the `--allow-tool shell(...)` arguments of a lock), so
+ * the agent may run them whatever `tools.bash` says. tests/s2/c2-network-and-prompt.test.mjs compares the prompt with the compiled locks of
+ * examples/, so a gh-aw that changes them fails it.
+ */
+export const GH_AW_DEFAULT_BASH = ["echo", "printf", "pwd", "sort", "uniq", "yq"];
+
+/**
+ * The paragraph that names the agent's bash allowlist in its prompt, or null for an engine that enforces none. Copilot runs with --no-ask-user and
+ * refuses a shell call with any executable that the list lacks, and a live run whose agent kept inspecting through loops and pipelines of python3,
+ * xargs, tr and cp ended on its repeated refusals before it published anything. Live runs also refused a command substitution inside a quoted
+ * string whose commands were all allowed, and allowed `2>&1` and `2>/dev/null`.
+ */
+function shellAllowlistParagraph(bash, engineId) {
+  if (bash.includes("*")) return null;
+  const copilot = engineId === "copilot";
+  const tools = copilot ? "the built-in `view`, `glob` and `grep` tools" : "the built-in file tools of the engine";
+  // the commands that gh-aw adds are known for the Copilot locks; for another engine the list as written is named, which can only leave out a command
+  const listed = copilot ? uniqueSorted([...bash, ...GH_AW_DEFAULT_BASH]) : bash;
+  return (
+    `The shell runs only these commands: ${listed.map((word) => `\`${word}\``).join(", ")}. ` +
+    'Every command of a pipeline or a loop must be one of them, and a command substitution inside a quoted string, such as `echo "$(grep ...)"`, has been refused even when every command in it is on the list. ' +
+    `Do not retry a refused call or a variant of it: repeated refusals end the run before anything is published. Read, list and search files with ${tools}, and write them with the edit tool.`
+  );
+}
+
 /**
  * The engine of a drift or implementation agent: the engine of AC71 and, for Copilot, one `--allow-url <host>` argument for each host of
  * `network.allowed`. Copilot asks before a shell command reaches a URL, and with `--no-ask-user` it refuses one that it has no permission for, so
@@ -1567,6 +1598,9 @@ function driftEscalation(ctx, project, workflowId) {
     TARGET_REPO: project.repo,
     CORRELATION_ID: expr("inputs.correlation_id"),
     RUN_URL: expr("github.server_url") + "/" + expr("github.repository") + "/actions/runs/" + expr("github.run_id"),
+    // the error of a push that the target refused (SPEC-02 AC31): the remote's text, so it reaches the script through the environment and never
+    // through an expression in the command
+    PUBLICATION_ERROR: expr("needs.safe_outputs.outputs.code_push_failure_errors"),
   };
   return {
     needs: ["agent", "detection", "safe_outputs"],
@@ -1583,7 +1617,7 @@ function driftEscalation(ctx, project, workflowId) {
         env,
         run:
           `node ${factoryPath(ctx, "src/drift/escalate-gate-failure.mjs")} --workflow-id "$WORKFLOW_ID"` +
-          ' --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL"',
+          ' --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL" --publication-error "$PUBLICATION_ERROR"',
       },
       // when the checkout, the install or the script above failed, the issue is still opened, with gh and jq alone (SPEC-07 AC12)
       driftFallbackStep(env),
@@ -1773,6 +1807,8 @@ function driftBody(ctx, project) {
   lines.push(
     "That list is your work list, and every item of it gets a decision. Triage each item first from its title and excerpt: search this repository for the feature, setting or product that it names. Open, read and corroborate the items that touch something this repository covers or should cover, and read an entry or a page with `curl --fail --silent --show-error --location <url>` whenever its excerpt is not enough to decide, piped into `grep` or `head` when the page is long: `curl` reaches the hosts of the watched URLs and of the cited pages and no other, there is no `web_fetch` tool, and the shell has no `wget` or `gh` and refuses a redirection or a heredoc. An item that does not concern this repository is not relevant: count it, but do not list it in the report. A long list is no reason to skip items: decide each one.",
   );
+  const shell = shellAllowlistParagraph(driftBash(ctx, audit), engineSection(ctx, { sdk: false }).id);
+  if (shell !== null) lines.push("", shell);
   lines.push("");
   lines.push("## Drift report");
   lines.push("");
@@ -1882,8 +1918,7 @@ function renderDrift(ctx, project) {
         "preserve-branch-name": true,
         // an earlier pull request of this workflow stays open: its items are in this run's baseline, so the next run never lists them again and
         // closing it would drop them (SPEC-02 AC25). Neither does a second run of the same day force-push the branch of the same name, which would
-        // close it: the push fails, and fallback-as-issue files the changes as an issue instead. The key still marks the body of each pull request,
-        // which is how the deduplication tells this workflow's own apart.
+        // close it: its push fails. The key still marks the body of each pull request, which is how the deduplication tells this workflow's own apart.
         "recreate-ref": false,
         "close-older-pull-requests": false,
         "close-older-key": driftCloseOlderKey(key),
@@ -1893,7 +1928,10 @@ function renderDrift(ctx, project) {
         "exclude-lock-yml": true,
         "protected-files": { policy: "blocked", exclude: uniqueSorted([...ctx.manifest.protectedFilesExclude, ...(audit.protectedFilesExclude ?? [])]) },
         "auto-merge": false,
-        "fallback-as-issue": true,
+        // a push that the target refuses (a ruleset on the branch, or the branch that a run of the same day pushed) fails safe_outputs: the run
+        // escalates and is no baseline, so the next run lists the same items again. With the fallback, gh-aw filed the changes as an issue and
+        // counted the push as a success, and the green run became the baseline of the next one (SPEC-02 AC31)
+        "fallback-as-issue": false,
         max: 1,
         "max-patch-size": 10240,
       },
@@ -1908,7 +1946,7 @@ function renderDrift(ctx, project) {
       },
     },
     engine: agentEngine(ctx, hosts, audit.model),
-    tools: { "web-fetch": {}, bash: bashTool(ctx, [...DRIFT_BASH, ...audit.buildCommands, ...agentSandboxOf(audit).bashCommands]), edit: {} },
+    tools: { "web-fetch": {}, bash: driftBash(ctx, audit), edit: {} },
     jobs: { ...agentSuccessGuards({ drift: true }), escalate_failure: driftEscalation(ctx, project, workflowId), implement_report: implementReportJob(project) },
   };
   return { id: workflowId, kind: "drift", project, frontmatter, text: serializeWorkflow(frontmatter, driftBody(ctx, project)) };
@@ -1991,6 +2029,8 @@ function implementBody(ctx, project) {
   );
   lines.push("2. Find every place in this repository that it concerns: search the checkout, not only the files that the report names.");
   lines.push(implementChangeStep(policy));
+  const shell = shellAllowlistParagraph(driftBash(ctx, project.driftAudit), engineSection(ctx, { sdk: false }).id);
+  if (shell !== null) lines.push("", shell);
   lines.push("");
   lines.push(
     "When the registration instructions define a report of their own" + reportExamplesPhrase(ctx) + ", write it as they say, because the checks that run after you look for it.",

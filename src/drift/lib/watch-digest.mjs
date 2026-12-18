@@ -489,6 +489,12 @@ export function compareWithPrevious({ current, previous, baseline }) {
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 const linkText = (text) => String(text).replace(/[[\]]/g, (char) => `\\${char}`);
 
+/** The limitation of a watched URL or a cited page whose redirect leaves the hosts that the agent reaches (snapshot-watch-sources.mjs, unreachableRedirects). */
+export function redirectLimitation({ url, finalUrl, host, cited = false }) {
+  const fix = cited ? `Cite the page on ${host} instead, or add ${host} to citedPages.hosts.` : `Watch the URL on ${host} instead.`;
+  return `${url} redirects to ${finalUrl}, on ${host}, which the agent cannot reach: it cannot open this ${cited ? "cited page" : "source"} or the pages that it links to through the redirect. ${fix}`;
+}
+
 /** The comparison as the agent's work list. */
 export function renderChangesMarkdown(changes) {
   const lines = [`# Watched-source changes: ${changes.project}`, ""];
@@ -548,6 +554,12 @@ export function renderChangesMarkdown(changes) {
   lines.push("", `## Could not fetch (${changes.failed.length})`, "");
   if (changes.failed.length === 0) lines.push("None.");
   for (const item of changes.failed) lines.push(`- ${item.url} (${item.label}): ${item.error}`);
+  const redirects = changes.unreachableRedirects ?? [];
+  if (redirects.length > 0) {
+    lines.push("", `## Redirects that the agent cannot follow (${redirects.length})`, "");
+    for (const item of redirects) lines.push(`- ${redirectLimitation(item)}`);
+    lines.push("", "Name each of them under Limitations in the report.");
+  }
   const unchangedSources = changes.sources.filter((source) => source.status === "unchanged").length;
   const unchangedCited = changes.citedPages.filter((page) => page.status === "unchanged").length;
   lines.push("", "## Unchanged", "", `${plural(unchangedSources, "watched source")} and ${plural(unchangedCited, "cited page")} are unchanged.`);

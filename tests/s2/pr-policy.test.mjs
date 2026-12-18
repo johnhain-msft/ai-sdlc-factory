@@ -1,12 +1,12 @@
 // AC25, AC31 and AC34: contract C5 request, pull request creation (gated by OQ36), blocked pull request creation, and the draft and reviewer
 // policy. Once every gate has passed, the pull request is created or updated only through safe-outputs.create-pull-request on branch
 // sdlc/<workflowKey>-YYYY-MM-DD with preserve-branch-name: true, recreate-ref: false, close-older-pull-requests: false (an earlier pull request
-// stays open: its items are in the next run's baseline) with a distinct close-older-key per drift workflow, which marks its pull requests and auto-merge: false; if the organization blocks pull request creation, fallback-as-issue: true opens an
-// issue, and max stays 1. This test asserts the rendered flags only: what a remote-branch collision does is OQ36 and nothing here assumes it.
+// stays open: its items are in the next run's baseline) with a distinct close-older-key per drift workflow, which marks its pull requests and auto-merge: false; when the target refuses the push
+// (a ruleset, a branch that a run of the same day already pushed), fallback-as-issue: false fails the run, which escalates and is no baseline, and max stays 1. This test asserts the rendered flags only: what a remote-branch collision does is OQ36 and nothing here assumes it.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { DRIFT_KEYS, driftPreset, driftWorkflow, driftWorkflowText, abs, presetManifest, WORKFLOWS } from "./helpers/fixtures.mjs";
+import { DRIFT_KEYS, driftPreset, driftWorkflow, driftWorkflowText, abs, implementWorkflow, presetManifest, WORKFLOWS } from "./helpers/fixtures.mjs";
 
 const handler = (key) => driftWorkflow(key).frontmatter["safe-outputs"]["create-pull-request"];
 const BRANCH = /^sdlc\/.+-[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
@@ -41,13 +41,19 @@ for (const key of DRIFT_KEYS) {
     assert.doesNotMatch(body, /Name your working branch `sdlc\//, "the working branch never repeats the prefix");
   });
 
-  test(`AC31: drift-${key} renders fallback-as-issue: true and max: 1, and never fallback-as-issue: false`, () => {
-    assert.equal(handler(key)["fallback-as-issue"], true);
+  test(`AC31: drift-${key} and implement-${key} render fallback-as-issue: false and max: 1, so a push that the target refuses fails the run`, () => {
+    // live runs: a ruleset refused the branch, gh-aw filed the changes as an issue and counted the push as a success
+    // (code_push_failure_count 0), and the green run became the baseline of the next one; without the fallback the push fails safe_outputs,
+    // escalate_failure opens its issue, and the failed run is never a baseline, so the next run lists the same items again
+    assert.equal(handler(key)["fallback-as-issue"], false);
     assert.equal(handler(key).max, 1);
-    assert.equal(driftWorkflowText(key).includes("fallback-as-issue: false"), false);
-    const lock = fs.readFileSync(abs(WORKFLOWS, `drift-${key}.lock.yml`), "utf8");
-    assert.equal(/fallback_as_issue\\?":false/.test(lock), false, "and neither does the compiled lock");
-    assert.match(lock, /fallback_as_issue\\?":true/);
+    assert.equal(driftWorkflowText(key).includes("fallback-as-issue: true"), false);
+    assert.equal(implementWorkflow(key).frontmatter["safe-outputs"]["create-pull-request"]["fallback-as-issue"], false, "the implementation inherits the policy");
+    for (const prefix of ["drift", "implement"]) {
+      const lock = fs.readFileSync(abs(WORKFLOWS, `${prefix}-${key}.lock.yml`), "utf8");
+      assert.equal(/fallback_as_issue\\?":true/.test(lock), false, `and neither does the compiled lock of ${prefix}-${key}`);
+      assert.match(lock, /fallback_as_issue\\?":false/);
+    }
   });
 }
 
@@ -73,9 +79,9 @@ test("AC25: workflowKey is not a driftAudit field: the preset has none and the p
   }
 });
 
-test("AC31: no drift workflow or lock disables the fallback, and max is 1 for each", () => {
+test("AC31: no drift workflow or lock files its changes as an issue when its push fails, and max is 1 for each", () => {
   for (const key of DRIFT_KEYS) {
-    assert.equal(driftWorkflowText(key).includes("fallback-as-issue: false"), false, key);
+    assert.equal(driftWorkflowText(key).includes("fallback-as-issue: true"), false, key);
     assert.equal(handler(key).max, 1, key);
   }
 });

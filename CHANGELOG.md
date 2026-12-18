@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0 a minor release may break the manifest schema; every break is listed under **Breaking**, with the steps to follow under **Migration**.
 
+## [Unreleased]
+
+### Changed
+
+- **A pull request that cannot be published fails the run.** Drift and implementation workflows render `fallback-as-issue: false`. When the target repository refuses the push (a ruleset on the branch, or the branch that a run of the same day pushed), when the patch is over the size limit, or when the pull request cannot be opened after its branch was pushed, `safe_outputs` fails, `escalate_failure` opens or updates the `[sdlc-failure]` issue, and the failed run is never a baseline, so the next run lists the same items again. Before, gh-aw filed the changes as an issue and counted the push as a success (`code_push_failure_count` stayed `0`), so the run ended green and became the baseline of the next one, and the items that it had applied never reached a work list again. A second run on the same day as one that opened a pull request now fails and escalates instead of filing an issue; nothing that it found is lost. A pull request that could not be opened after its push leaves its `sdlc/` branch behind.
+- **The escalation issue names a refused push.** The `escalate_failure` step passes the `code_push_failure_errors` output of `safe_outputs` to `escalate-gate-failure.mjs` through the environment (`PUBLICATION_ERROR`, `--publication-error`), and the issue quotes it on one line. When no step of the agent job failed, the failing command is the failed step of `safe_outputs`. A `|` in a table cell is escaped.
+- **Drift and implementation prompts name the shell allowlist.** For an engine that enforces one, the prompt lists the commands that the agent may run (for Copilot, `tools.bash` and the commands that gh-aw adds to it when it compiles the lock), warns that a command substitution inside a quoted string has been refused even when its commands are allowed, and routes reading, listing, searching and writing files to the built-in tools. A live run had ended on repeated refusals of commands that the agent did not know were missing.
+
+### Added
+
+- **Redirects that the agent cannot follow are reported.** When a watched URL or a cited page redirects to a host that is neither a watched host nor a cited host (the hosts of `network.allowed`), `snapshot-watch-sources.mjs` records a limitation in `manifest.json`, prints a warning annotation, lists the redirect under `unreachableRedirects` in `changes.json` and adds a `## Redirects that the agent cannot follow` section to `changes.md`. The fix is to watch the URL on its final host, or, for a cited page, to cite it there or add the host to `citedPages.hosts`.
+
 ## [0.3.1] - 2026-12-05
 
 Patch release fixing the Copilot SDK startup crash in drift and implementation workflows and adding fine-grained upkeep controls for model separation, per-project protected-file exclusions, and clean code-quality scanning. Every new manifest key is optional; two new semantic checks (`protected-files-workflow-path` and `protected-files-dot-folder-prefix`) tighten validation of `protectedFilesExclude` entries that would expose `.github/workflows` or silently have no effect in gh-aw.

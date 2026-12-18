@@ -133,7 +133,7 @@ safe-outputs:
       exclude:
         - /README.md
     auto-merge: false
-    fallback-as-issue: true
+    fallback-as-issue: false
     max: 1
     max-patch-size: 10240
   add-comment:
@@ -224,7 +224,8 @@ jobs:
           TARGET_REPO: example-org/lab-content
           CORRELATION_ID: ${{ inputs.correlation_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/escalate-gate-failure.mjs" --workflow-id "$WORKFLOW_ID" --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL"
+          PUBLICATION_ERROR: ${{ needs.safe_outputs.outputs.code_push_failure_errors }}
+        run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/escalate-gate-failure.mjs" --workflow-id "$WORKFLOW_ID" --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL" --publication-error "$PUBLICATION_ERROR"
       - name: Escalate gate failure (zero-install fallback)
         if: failure()
         env:
@@ -233,6 +234,7 @@ jobs:
           TARGET_REPO: example-org/lab-content
           CORRELATION_ID: ${{ inputs.correlation_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PUBLICATION_ERROR: ${{ needs.safe_outputs.outputs.code_push_failure_errors }}
         run: |-
           set -euo pipefail
           label="sdlc-gate-failure"
@@ -345,6 +347,8 @@ For each item:
 1. Research it again: read its source with `curl --fail --silent --show-error --location <url>`, piped into `grep` or `head` when the page is long, follow the links of that page to the documentation that it names, and corroborate it through the Microsoft Learn and Context7 servers. `curl` reaches the hosts of the watched URLs and of the cited pages and no other, there is no `web_fetch` tool, and the shell has no `wget` or `gh` and refuses a redirection or a heredoc. Open the source of every `## Recommended` and `## Could not confirm` item before deciding it, and leave an item undecided only on a fetch failure whose error is quoted.
 2. Find every place in this repository that it concerns: search the checkout, not only the files that the report names.
 3. Apply corrections only, within the limits of the registration instructions: change what a corroborated source contradicts. When the source does not support the change, when the instructions do not ask for it, when it is an addition (content that the sources announce and this repository does not cover yet) or when the right change is a judgement call, leave the text as it is and say which of these it is in the pull request.
+
+The shell runs only these commands: `cat`, `cd`, `curl`, `cut`, `date`, `echo`, `find`, `git`, `grep`, `head`, `ls`, `node`, `printf`, `pwd`, `sed`, `sort`, `tail`, `uniq`, `wc`, `yq`. Every command of a pipeline or a loop must be one of them, and a command substitution inside a quoted string, such as `echo "$(grep ...)"`, has been refused even when every command in it is on the list. Do not retry a refused call or a variant of it: repeated refusals end the run before anything is published. Read, list and search files with the built-in `view`, `glob` and `grep` tools, and write them with the edit tool.
 
 When the registration instructions define a report of their own (such as `reports/audit-report.md` or `reports/improvement-report.md`), write it as they say, because the checks that run after you look for it.
 
