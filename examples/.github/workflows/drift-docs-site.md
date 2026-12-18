@@ -163,7 +163,7 @@ safe-outputs:
       exclude:
         - /README.md
     auto-merge: false
-    fallback-as-issue: true
+    fallback-as-issue: false
     max: 1
     max-patch-size: 10240
   create-issue:
@@ -267,7 +267,8 @@ jobs:
           TARGET_REPO: example-org/docs-site
           CORRELATION_ID: ${{ inputs.correlation_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/escalate-gate-failure.mjs" --workflow-id "$WORKFLOW_ID" --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL"
+          PUBLICATION_ERROR: ${{ needs.safe_outputs.outputs.code_push_failure_errors }}
+        run: node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/drift/escalate-gate-failure.mjs" --workflow-id "$WORKFLOW_ID" --target-repo "$TARGET_REPO" --correlation-id "$CORRELATION_ID" --run-url "$RUN_URL" --publication-error "$PUBLICATION_ERROR"
       - name: Escalate gate failure (zero-install fallback)
         if: failure()
         env:
@@ -276,6 +277,7 @@ jobs:
           TARGET_REPO: example-org/docs-site
           CORRELATION_ID: ${{ inputs.correlation_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PUBLICATION_ERROR: ${{ needs.safe_outputs.outputs.code_push_failure_errors }}
         run: |-
           set -euo pipefail
           label="sdlc-gate-failure"
@@ -410,6 +412,8 @@ Start with `/tmp/gh-aw/agent/sources/changes.md`. It compares this run's snapsho
 When a source's first page lists none of the entries that the baseline knew, the snapshot step has read its older pages until one does, up to a limit; a source that still does not reach the baseline is listed under `## Possible gaps` with the period that neither run saw. Open the older pages of that source for that period yourself, decide those entries as well, and name the gap under `## Limitations` when you cannot.
 
 That list is your work list, and every item of it gets a decision. Triage each item first from its title and excerpt: search this repository for the feature, setting or product that it names. Open, read and corroborate the items that touch something this repository covers or should cover, and read an entry or a page with `curl --fail --silent --show-error --location <url>` whenever its excerpt is not enough to decide, piped into `grep` or `head` when the page is long: `curl` reaches the hosts of the watched URLs and of the cited pages and no other, there is no `web_fetch` tool, and the shell has no `wget` or `gh` and refuses a redirection or a heredoc. An item that does not concern this repository is not relevant: count it, but do not list it in the report. A long list is no reason to skip items: decide each one.
+
+The shell runs only these commands: `awk`, `cat`, `cd`, `curl`, `cut`, `date`, `diff`, `echo`, `find`, `git`, `grep`, `head`, `jq`, `ls`, `mkdir`, `node`, `npm`, `printf`, `pwd`, `rg`, `sed`, `sort`, `tail`, `tr`, `uniq`, `wc`, `yq`. Every command of a pipeline or a loop must be one of them, and a command substitution inside a quoted string, such as `echo "$(grep ...)"`, has been refused even when every command in it is on the list. Do not retry a refused call or a variant of it: repeated refusals end the run before anything is published. Read, list and search files with the built-in `view`, `glob` and `grep` tools, and write them with the edit tool.
 
 ## Drift report
 

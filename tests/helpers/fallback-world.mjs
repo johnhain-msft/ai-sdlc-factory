@@ -73,7 +73,8 @@ export function createFallbackWorld(t) {
   });
   const searchPath = bin;
   const read = () => JSON.parse(fs.readFileSync(store, "utf8"));
-  const runner = { "secrets.GITHUB_TOKEN": "ghs_fixturejobtoken", "github.server_url": "https://github.com", "github.repository": CENTRAL, "github.run_id": "1001" };
+  // the push errors of safe_outputs reach the escalation through its environment (SPEC-02 AC31): empty for a run whose pushes all went through
+  const runner = { "secrets.GITHUB_TOKEN": "ghs_fixturejobtoken", "github.server_url": "https://github.com", "github.repository": CENTRAL, "github.run_id": "1001", "needs.safe_outputs.outputs.code_push_failure_errors": "" };
   return {
     box,
     store,

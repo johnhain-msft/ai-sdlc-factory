@@ -106,7 +106,7 @@ function assertContract(frontmatter, project) {
   assert.equal(handler["protected-files"].policy, "blocked");
   assert.ok(isStringList(handler["protected-files"].exclude));
   assert.equal(handler["auto-merge"], false);
-  assert.equal(handler["fallback-as-issue"], true);
+  assert.equal(handler["fallback-as-issue"], false, "a push that the target refuses fails the run instead of filing an issue (SPEC-02 AC31)");
   assert.equal(handler.max, 1);
   assert.equal(handler["max-patch-size"], 10240);
   assert.equal(typeof handler.max, "number");

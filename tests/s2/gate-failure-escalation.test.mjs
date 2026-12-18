@@ -15,7 +15,7 @@ import test from "node:test";
 import { runCorrelationId } from "../../src/drift/lib/correlation.mjs";
 import { run as prepare } from "../../src/drift/prepare-run.mjs";
 import { composeBody, DEFAULT_LABEL, MAX_ISSUE_PAGES, readEarlierBody, run, TITLE } from "../../src/drift/escalate-gate-failure.mjs";
-import { DRIFT_KEYS, driftLock, driftPreset, driftWorkflow, factoryScriptPath, presetManifest, script, stepWith, tempDir } from "./helpers/fixtures.mjs";
+import { DRIFT_KEYS, driftLock, driftPreset, driftWorkflow, factoryScriptPath, implementWorkflow, presetManifest, script, stepWith, tempDir } from "./helpers/fixtures.mjs";
 import { BASH_SKIP, createGateWorkspace } from "./helpers/gate-harness.mjs";
 import { createRepo } from "./helpers/git-fixture.mjs";
 import { invoke } from "./helpers/run-script.mjs";
@@ -269,6 +269,55 @@ test("AC30: a run that cannot be found, or a lookup that the server fails, leave
     assert.equal(result.code, 0, `${reply.status}: ${result.stderr}`);
     assert.match(issues[0].body, /\| Failing command \| not determined \(see the run\) \|/, `${reply.status}`);
     assert.ok(issues[0].body.includes(RUN_URL), "and the run URL is the pointer");
+  }
+});
+
+test("AC31: a push that the target refuses names the failed step of safe_outputs and quotes the push error, on one line in a code span", async () => {
+  // a live run: a ruleset refused the branch of the pull request, and no step of the agent job had failed; with
+  // fallback-as-issue: false the push fails safe_outputs, and its error is what a reader of the issue needs
+  const jobs = {
+    jobs: [
+      { name: "agent", conclusion: "success", steps: [{ name: "Execute the agent", conclusion: "success" }] },
+      { name: "detection", conclusion: "success", steps: [] },
+      { name: "safe_outputs", conclusion: "failure", steps: [{ name: "Checkout repository", conclusion: "success" }, { name: "Process Safe Outputs", conclusion: "failure" }] },
+    ],
+  };
+  const refusal = "create_pull_request:Failed to push changes: git push failed (exit code 128): remote: Permission to example-org/lab-content.git denied to example-app[bot].\nunable to access: The requested URL returned error: 403";
+  const refused = tracker({ jobs });
+  assert.equal((await invoke(run, args(["--publication-error", refusal]), { env: env(), fetch: createFakeFetch(refused.handler) })).code, 0);
+  const [{ body }] = refused.issues;
+  assert.match(body, /\| Failing command \| `Process Safe Outputs` \|/, "the failed step of safe_outputs, when no step of the agent failed");
+  assert.match(body, /\| Publication error \| `create_pull_request:Failed to push changes: git push failed \(exit code 128\): remote: Permission to example-org\/lab-content\.git denied to example-app\[bot\]\. unable to access: The requested URL returned error: 403` \|/);
+  assert.match(body, /a push that the target repository refuses fails it as well/, "the opening names a refused push as a cause");
+  // the controls: a failed step of the agent is still the one named, and neither a run without a publication error nor an empty one adds the row
+  for (const extra of [[], ["--publication-error", ""]]) {
+    const gate = tracker({ jobs: FAILED_RUN });
+    assert.equal((await invoke(run, args(extra), { env: env(), fetch: createFakeFetch(gate.handler) })).code, 0);
+    assert.match(gate.issues[0].body, /\| Failing command \| `npm run test:deck` \|/);
+    assert.equal(gate.issues[0].body.includes("| Publication error |"), false, JSON.stringify(extra));
+  }
+  // untrusted text: the remote's message cannot break out of its code span
+  const hostile = tracker({ jobs });
+  assert.equal((await invoke(run, args(["--publication-error", "x`y\n## injected @everyone"]), { env: env(), fetch: createFakeFetch(hostile.handler) })).code, 0);
+  assert.equal(/\n## injected/.test(hostile.issues[0].body), false);
+  assert.match(hostile.issues[0].body, /\| Publication error \| `x'y ## injected @everyone` \|/);
+  // a | in a table cell is escaped, so the cell is not cut there; the history line, outside the table, keeps it as it is
+  const piped = tracker({ jobs });
+  assert.equal((await invoke(run, args(["--publication-error", "rule | Cannot update this protected ref", "--failing-command", "npm test | tee log"]), { env: env(), fetch: createFakeFetch(piped.handler) })).code, 0);
+  assert.match(piped.issues[0].body, /\| Publication error \| `rule \\\| Cannot update this protected ref` \|\n/);
+  assert.match(piped.issues[0].body, /\| Failing command \| `npm test \\\| tee log` \|\n/);
+  assert.match(piped.issues[0].body, /failing command: `npm test \| tee log`$/m);
+  assert.equal(readEarlierBody(piped.issues[0].body).occurrences, 1, "the occurrence count still parses back");
+});
+
+test("AC31: the escalation of every drift and implementation workflow passes the push errors of safe_outputs to the script through its environment", () => {
+  for (const key of DRIFT_KEYS) {
+    for (const [kind, workflow] of [["drift", driftWorkflow(key)], ["implement", implementWorkflow(key)]]) {
+      const step = stepWith(workflow.frontmatter.jobs.escalate_failure.steps, "escalate-gate-failure.mjs");
+      assert.equal(step.env.PUBLICATION_ERROR, "${{ needs.safe_outputs.outputs.code_push_failure_errors }}", `${kind}-${key}`);
+      assert.match(step.run, / --publication-error "\$PUBLICATION_ERROR"$/, `${kind}-${key}`);
+      assert.equal(step.run.includes("${{"), false, `${kind}-${key}: no expression in the command; the remote's text reaches the script through the environment`);
+    }
   }
 });
 
