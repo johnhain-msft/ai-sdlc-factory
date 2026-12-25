@@ -1,4 +1,4 @@
-// The report must not become an orphan when gh-aw processes both safe outputs and the pull-request push fails (PR #6 T3).
+// The report must not become an orphan when gh-aw processes both safe outputs and the pull-request push fails (review T3).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
