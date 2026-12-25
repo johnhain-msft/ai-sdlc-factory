@@ -491,7 +491,7 @@ const linkText = (text) => String(text).replace(/[[\]]/g, (char) => `\\${char}`)
 
 /** The limitation of a watched URL or a cited page whose redirect leaves the hosts that the agent reaches (snapshot-watch-sources.mjs, unreachableRedirects). */
 export function redirectLimitation({ url, finalUrl, host, cited = false }) {
-  const fix = cited ? `Add ${host} to citedPages.hosts; you can also update the citation to that host.` : `Watch the URL on ${host} instead.`;
+  const fix = cited ? `You must add ${host} to citedPages.hosts; you can also update the citation to that host.` : `Watch the URL on ${host} instead.`;
   return `${url} redirects to ${finalUrl}, on ${host}, which the agent cannot reach: it cannot open this ${cited ? "cited page" : "source"} or the pages that it links to through the redirect. ${fix}`;
 }
 
