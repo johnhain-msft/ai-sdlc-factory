@@ -15,7 +15,7 @@ for (const key of DRIFT_KEYS) {
   test(`AC25: drift-${key} creates its pull request only through safe-outputs.create-pull-request, with the branch and close-older policy`, () => {
     const outputs = driftWorkflow(key).frontmatter["safe-outputs"];
     assert.deepEqual(
-      Object.keys(outputs).filter((name) => !["github-app", "report-failure-as-issue", "threat-detection"].includes(name)),
+      Object.keys(outputs).filter((name) => !["github-app", "report-failure-as-issue", "steps", "threat-detection"].includes(name)),
       ["create-pull-request", "create-issue"],
       "the only write handlers: the pull request, and the drift report issue, which creates no pull request (AC44)",
     );

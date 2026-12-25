@@ -26,7 +26,7 @@ for (const key of DRIFT_KEYS) {
     const { frontmatter } = driftWorkflow(key);
     assert.deepEqual(
       Object.keys(frontmatter["safe-outputs"]).sort(),
-      ["create-issue", "create-pull-request", "github-app", "report-failure-as-issue", "threat-detection"],
+      ["create-issue", "create-pull-request", "github-app", "report-failure-as-issue", "steps", "threat-detection"],
       "the publishing safe outputs are create-pull-request and the create-issue of the drift report",
     );
     assert.equal(frontmatter["safe-outputs"]["create-pull-request"]["target-repo"], driftPreset(key).repo);

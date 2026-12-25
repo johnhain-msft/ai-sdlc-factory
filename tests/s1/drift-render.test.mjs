@@ -113,7 +113,7 @@ function assertContract(frontmatter, project) {
   assert.deepEqual(frontmatter["mcp-servers"], audit.knowledgeSources.mcpServers);
   assert.ok(Array.isArray(frontmatter["pre-agent-steps"]) && Array.isArray(frontmatter["post-steps"]));
   const outputs = frontmatter["safe-outputs"];
-  assert.deepEqual(Object.keys(outputs).sort(), ["create-issue", "create-pull-request", "github-app", "report-failure-as-issue", "threat-detection"]);
+  assert.deepEqual(Object.keys(outputs).sort(), ["create-issue", "create-pull-request", "github-app", "report-failure-as-issue", "steps", "threat-detection"]);
   assert.deepEqual(outputs["create-issue"], {
     "target-repo": project.repo,
     "title-prefix": "[sdlc-drift] ",

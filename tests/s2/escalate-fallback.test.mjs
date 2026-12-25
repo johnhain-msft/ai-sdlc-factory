@@ -123,6 +123,31 @@ test("AC12 runtime: the first failure opens the issue: the title, the label, the
   assert.match(run.stdout, /opened an issue/);
 });
 
+test("AC12 runtime: a refused push after the primary escalation failed stays in a sanitized single-line publication-error row", (t) => {
+  const world = createFallbackWorld(t);
+  const error = "  create_pull_request:remote: `refused` | protected\r\n\tbranch\n## injected @everyone \u0007  ";
+  const run = failing(world, { run: 7010, PUBLICATION_ERROR: error });
+  assert.equal(run.status, 0, run.stderr);
+  const [issue] = world.issues();
+  const rows = issue.body.split("\n").filter((line) => line.startsWith("| Publication error |"));
+  assert.deepEqual(rows, ["| Publication error | `create_pull_request:remote: 'refused' \\| protected branch ## injected @everyone` |"]);
+  assert.equal(issue.body.includes("\n## injected"), false);
+  assert.ok(issue.body.includes("| Failing command | not determined (see the run) |"));
+  assert.equal(readEarlierBody(issue.body).occurrences, 1);
+  assert.equal(failing(world, { run: 7011, PUBLICATION_ERROR: "" }).status, 0);
+  assert.equal(world.issues()[0].body.includes("| Publication error |"), false, "an empty error adds no row on the next failure");
+});
+
+test("AC12 runtime: a publication error is bounded to the same 600 characters as the primary escalation and cannot break out of its code span", (t) => {
+  const world = createFallbackWorld(t);
+  const long = `${"x".repeat(601)}\n\` | $(touch PWNED)`;
+  const run = failing(world, { run: 7012, PUBLICATION_ERROR: long });
+  assert.equal(run.status, 0, run.stderr);
+  const row = world.issues()[0].body.split("\n").find((line) => line.startsWith("| Publication error |"));
+  assert.equal(row, `| Publication error | \`${"x".repeat(599)}…\` |`);
+  assert.equal(fs.existsSync(world.box.path("PWNED")), false);
+});
+
 test("AC12 runtime: a second failure of the same workflow on the same target updates the issue and opens no other: one issue after two failures, with both runs in its history", (t) => {
   const world = createFallbackWorld(t);
   assert.equal(failing(world, { run: 7001, correlation: "router-event-1" }).status, 0);

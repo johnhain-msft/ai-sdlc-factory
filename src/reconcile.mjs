@@ -17,6 +17,7 @@ import YAML from "yaml";
 import { DEFAULT_MANIFEST_FILE, MANIFEST_ENV, ManifestLocationError, workspaceManifestPath } from "./lib/manifest-location.mjs";
 import { FACTORY_TOKEN_STEP_ID, factoryDirProblem, factoryRelative, factorySlug, factoryWorkspacePath, fillPlaceholders, resolveFactory } from "./lib/factory-block.mjs";
 import { cascadeFallbackStep, driftFallbackStep } from "./lib/failure-fallback.mjs";
+import { driftNetworkHosts, effectiveOtlpEndpoint, otlpHost } from "./lib/drift-hosts.mjs";
 import { otlpEndpointProblem } from "./lib/otlp-endpoint.mjs";
 import { STRATEGY_SCANNERS } from "./lib/upkeep-strategies.mjs";
 
@@ -37,6 +38,7 @@ const REQUEST_FILE_LABEL = "BootstrapReconcileRequest";
 const SHARED_DIR = `${WORKFLOWS_DIR}/shared`;
 const AGENT_DIR = "/tmp/gh-aw/agent";
 const MAX_INSTRUCTIONS_BYTES = 512 * 1024;
+const DRIFT_REPORT_DEPENDENCY = fs.readFileSync(new URL("./lib/drift-report-dependency.mjs", import.meta.url), "utf8").trim();
 
 const REQUEST_KEYS = [
   "manifestPath",
@@ -508,20 +510,6 @@ function validWatchUrl(url) {
     return { ok: false, reason: "has a wildcard host" };
   }
   return { ok: true, hostname: parsed.hostname.toLowerCase() };
-}
-
-function watchHostnames(urls) {
-  return uniqueSorted(urls.map((entry) => validWatchUrl(entry.url).hostname).filter(Boolean));
-}
-
-/** The hosts that the agent of a drift workflow may reach: those of the watched URLs and those of the cited pages (SPEC-02 AC3, AC43). */
-function driftHostnames(knowledgeSources) {
-  return uniqueSorted([...watchHostnames(knowledgeSources.watchUrls), ...(knowledgeSources.citedPages?.hosts ?? []).map((host) => host.toLowerCase())]);
-}
-
-/** The network allowlist of a drift or implementation workflow: its drift hosts, and the host of its static OTLP endpoint when it exports spans (SPEC-07 AC9). */
-function driftNetworkHosts(knowledgeSources, finops) {
-  return uniqueSorted([...driftHostnames(knowledgeSources), ...(finops.host === null ? [] : [finops.host])]);
 }
 
 /** `instructionsFile` is repository-relative (SPEC-01 AC21): it resolves against the repository root, never against the manifest's directory. */
@@ -1216,16 +1204,6 @@ function effectiveOtlp(ctx, override) {
   return merged;
 }
 
-/** The lower-case host of an OTLP endpoint, or null when there is none to name (validateSemantics refuses an endpoint that has no usable host). */
-function otlpHost(otlp) {
-  if (typeof otlp.endpoint !== "string") return null;
-  try {
-    return new URL(otlp.endpoint).hostname.toLowerCase() || null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The `observability.otlp` block of a workflow's frontmatter, or null when the settings hold nothing to render. A header never carries a value of the manifest: it is the
  * reference to the secret that headerSecrets names, which gh-aw resolves at run time (the non-deprecated `headers` map).
@@ -1254,7 +1232,8 @@ function finopsOf(ctx, override = {}) {
   if (otlp !== null) frontmatter.observability = { otlp };
   if (limits.maxAiCredits !== undefined) frontmatter["max-ai-credits"] = limits.maxAiCredits;
   if (limits.maxDailyAiCredits !== undefined) frontmatter["max-daily-ai-credits"] = limits.maxDailyAiCredits;
-  return { frontmatter, detection: limits.detectionMaxAiCredits, host: otlpHost(effectiveOtlp(ctx, override.observability?.otlp)) };
+  const endpoint = effectiveOtlpEndpoint(ctx.manifest.observability?.otlp, override.observability?.otlp);
+  return { frontmatter, detection: limits.detectionMaxAiCredits, endpoint, host: otlpHost(endpoint) };
 }
 
 /** Effective threat-detection model for a workflow: project/edge override, else fleet default, else undefined (gh-aw chooses). */
@@ -1652,6 +1631,15 @@ function implementReportJob(project) {
   };
 }
 
+/** gh-aw continues independent safe outputs after a code-push failure. The public steps run after artifact download and before its handler manager. */
+function driftReportDependencyStep() {
+  return {
+    name: "Sequence the drift report after its pull request",
+    env: { GH_AW_AGENT_OUTPUT: expr("steps.setup-agent-output-env.outputs.GH_AW_AGENT_OUTPUT") },
+    run: `node --input-type=module -e ${shArg(`${DRIFT_REPORT_DEPENDENCY}\nsequenceDriftReportFile(process.env.GH_AW_AGENT_OUTPUT);`)}`,
+  };
+}
+
 /** The registration instructions of a project, as the drift and the implementation prompt both carry them: inline text, file, strategy fragment. */
 function registrationLines(ctx, project) {
   const audit = project.driftAudit;
@@ -1839,7 +1827,7 @@ function driftBody(ctx, project) {
   lines.push("- `## Limitations`: the sources that could not be fetched, the possible gaps that you could not close and the checks that could not run.");
   lines.push("");
   lines.push(
-    `Call \`create_pull_request\` before \`create_issue\` and name the pull request in the report. In a dry run call neither: \`${AGENT_DIR}/dry-run-proposal.json\` exists already with \`null\` under \`proposal\` and \`report\`; replace the \`null\` of \`report\` with the report that you would have filed, \`{ "title": ..., "body": ... }\`, using the edit tool: the shell of this workflow refuses a redirection or a heredoc. Leave it \`null\` when you would have filed none.`,
+    `Call \`create_pull_request\` before \`create_issue\` and name the pull request in the report. If you request both, pass that call's \`output_id\` as \`depends-on\` to \`create_issue\`; if the pull request cannot publish, the report must not publish either. In a dry run call neither: \`${AGENT_DIR}/dry-run-proposal.json\` exists already with \`null\` under \`proposal\` and \`report\`; replace the \`null\` of \`report\` with the report that you would have filed, \`{ "title": ..., "body": ... }\`, using the edit tool: the shell of this workflow refuses a redirection or a heredoc. Leave it \`null\` when you would have filed none.`,
   );
   lines.push("");
   lines.push("## Package manifests");
@@ -1880,7 +1868,7 @@ function renderDrift(ctx, project) {
   const workflowId = `drift-${key}`;
   const checkoutPath = repoName(project.repo);
   const finops = finopsOf(ctx, audit);
-  const hosts = driftNetworkHosts(audit.knowledgeSources, finops);
+  const hosts = driftNetworkHosts(audit.knowledgeSources, finops.endpoint);
   const frontmatter = {
     on: {
       schedule: [{ cron: audit.schedule }],
@@ -1944,6 +1932,8 @@ function renderDrift(ctx, project) {
         "close-older-issues": false,
         max: 1,
       },
+      // gh-aw continues with independent outputs after a refused PR push; sequence the report even when the agent omitted its dependency.
+      steps: [driftReportDependencyStep()],
     },
     engine: agentEngine(ctx, hosts, audit.model),
     tools: { "web-fetch": {}, bash: driftBash(ctx, audit), edit: {} },
@@ -3589,7 +3579,7 @@ export function buildAcks(request, options = {}) {
       workflowId: `drift-${project.projectKey}`,
       lockPath: `${WORKFLOWS_DIR}/drift-${project.projectKey}.lock.yml`,
       targetRepo: project.repo,
-      allowedNetworkDomains: driftNetworkHosts(project.driftAudit.knowledgeSources, finopsOf(prepared.ctx, project.driftAudit)),
+      allowedNetworkDomains: driftNetworkHosts(project.driftAudit.knowledgeSources, finopsOf(prepared.ctx, project.driftAudit).endpoint),
       gateCommands: [...project.driftAudit.verifyCommands],
     }));
   const edges = manifest.dependencyEdges;

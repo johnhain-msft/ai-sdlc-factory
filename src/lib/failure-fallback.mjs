@@ -56,7 +56,7 @@ export const CASCADE_FALLBACK_SCRIPT = assemble({ subjectVariable: "DOWNSTREAM_R
 
 /**
  * The step that follows the step of the escalation script in the escalation job of a drift or implementation workflow, and runs when anything before it failed.
- * @param {Record<string, string>} env GH_TOKEN, WORKFLOW_ID, TARGET_REPO, CORRELATION_ID and RUN_URL, as the escalation step has them
+ * @param {Record<string, string>} env GH_TOKEN, WORKFLOW_ID, TARGET_REPO, CORRELATION_ID, RUN_URL and PUBLICATION_ERROR, as the escalation step has them
  */
 export const driftFallbackStep = (env) => ({ name: DRIFT_FALLBACK_STEP, if: "failure()", env: { ...env }, run: DRIFT_FALLBACK_SCRIPT });
 

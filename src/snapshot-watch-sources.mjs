@@ -32,6 +32,7 @@ import { parseManifestFile } from "./drift/lib/dependencies.mjs";
 import { listFiles, matchesGlob } from "./drift/lib/glob.mjs";
 import { readProjectSources } from "./drift/lib/manifest.mjs";
 import { buildIndex, compareWithPrevious, digestSnapshot, ENTRY_KINDS, extractCitations, rankCitations, redirectLimitation, renderChangesMarkdown, usableIndex } from "./drift/lib/watch-digest.mjs";
+import { driftNetworkHosts } from "./lib/drift-hosts.mjs";
 import { manifestPathIn, ManifestLocationError } from "./lib/manifest-location.mjs";
 
 const OPTIONS = {
@@ -261,15 +262,16 @@ async function readOlderPages(entry, first, known, { fetch, timeoutMs, maxBytes,
     }
     visited.add(url);
     const { record, file } = await snapshotUrl({ url, label: entry.label, kind: entry.kind }, { fetch, timeoutMs, maxBytes });
+    const moved = record.finalUrl ? { finalUrl: record.finalUrl } : {};
     if (!file) {
-      pages.push({ url, state: "failed", status: record.status, snapshot: null, entries: 0, error: record.error });
+      pages.push({ url, state: "failed", status: record.status, snapshot: null, entries: 0, error: record.error, ...moved });
       limitations.push(`${url} (older page of ${entry.url}): ${record.error}`);
       stop = "failed";
       break;
     }
     files.push(file);
     const digest = digestSnapshot({ url, kind: entry.kind, contentType: record.contentType, bytes: file.data });
-    pages.push({ url, state: "ok", status: record.status, snapshot: record.snapshot, entries: digest.entries.length, error: null });
+    pages.push({ url, state: "ok", status: record.status, snapshot: record.snapshot, entries: digest.entries.length, error: null, ...moved });
     let added = 0;
     for (const item of digest.entries) {
       if (listed.has(item.url)) continue;
@@ -286,15 +288,15 @@ async function readOlderPages(entry, first, known, { fetch, timeoutMs, maxBytes,
 }
 
 /**
- * The records whose redirect leaves the hosts that the agent of the workflow reaches: the hosts of the watched URLs and of the cited pages, which
- * the renderer puts on network.allowed and nothing else (SPEC-02 AC3, AC43). This step follows a redirect itself, outside the firewall, but the agent
+ * The records whose redirect leaves the hosts that the agent of the workflow reaches: the watched, cited and effective OTLP hosts that the renderer
+ * puts on network.allowed (SPEC-02 AC3, AC43). This step follows a redirect itself, outside the firewall, but the agent
  * cannot: it cannot open such a source, or what the source links to, through the redirect (github.blog redirected every changelog URL to
  * blog.github.com, and the agent of a live run could open none of the posts that its work list named).
- * @param {{ url: string, finalUrl?: string, cited?: boolean }[]} records the watched URLs and, marked `cited`, the cited pages
- * @param {{ watchUrls: { url: string }[], citedPages: { hosts: string[] } | null }} config
+ * @param {{ url: string, finalUrl?: string, cited?: boolean }[]} records the watched URLs, older pages and, marked `cited`, the cited pages
+ * @param {{ watchUrls: { url: string }[], citedPages: { hosts: string[] } | null, networkHosts?: string[] }} config
  */
 export function unreachableRedirects(records, config) {
-  const hosts = new Set([...config.watchUrls.map((entry) => new URL(entry.url).hostname.toLowerCase()), ...(config.citedPages?.hosts ?? []).map((host) => String(host).toLowerCase())]);
+  const hosts = new Set(config.networkHosts ?? driftNetworkHosts(config));
   const found = [];
   for (const record of records) {
     if (typeof record?.finalUrl !== "string") continue;
@@ -417,7 +419,7 @@ export async function run(argv, ioInput = {}) {
       for (const [relative, data] of cited.files) writes.set(relative, data);
       limitations.push(...cited.limitations);
     }
-    const redirects = unreachableRedirects([...urlRecords, ...(cited?.records ?? []).map((record) => ({ ...record, cited: true }))], config);
+    const redirects = unreachableRedirects([...urlRecords, ...urlRecords.flatMap((record) => record.olderPages ?? []), ...(cited?.records ?? []).map((record) => ({ ...record, cited: true }))], config);
     for (const redirect of redirects) {
       limitations.push(redirectLimitation(redirect));
       io.stdout(`::warning::${redirectLimitation(redirect)}\n`);
