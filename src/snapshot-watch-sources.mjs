@@ -289,14 +289,14 @@ async function readOlderPages(entry, first, known, { fetch, timeoutMs, maxBytes,
 
 /**
  * The records whose redirect leaves the hosts that the agent of the workflow reaches: the watched, cited and effective OTLP hosts that the renderer
- * puts on network.allowed (SPEC-02 AC3, AC43). This step follows a redirect itself, outside the firewall, but the agent
- * cannot: it cannot open such a source, or what the source links to, through the redirect (github.blog redirected every changelog URL to
- * blog.github.com, and the agent of a live run could open none of the posts that its work list named).
+ * puts on network.allowed (SPEC-02 AC3, AC43). The firewall also reaches subdomains of each listed host. This step follows a redirect itself,
+ * outside the firewall, but the agent cannot: it cannot open such a source, or what the source links to, through the redirect (github.blog redirected
+ * every changelog URL to blog.github.com, and the agent of a live run could open none of the posts that its work list named).
  * @param {{ url: string, finalUrl?: string, cited?: boolean }[]} records the watched URLs, older pages and, marked `cited`, the cited pages
  * @param {{ watchUrls: { url: string }[], citedPages: { hosts: string[] } | null, networkHosts?: string[] }} config
  */
 export function unreachableRedirects(records, config) {
-  const hosts = new Set(config.networkHosts ?? driftNetworkHosts(config));
+  const hosts = [...new Set((config.networkHosts ?? driftNetworkHosts(config)).map((host) => host.toLowerCase()))];
   const found = [];
   for (const record of records) {
     if (typeof record?.finalUrl !== "string") continue;
@@ -306,7 +306,7 @@ export function unreachableRedirects(records, config) {
     } catch {
       continue;
     }
-    if (!hosts.has(host)) found.push({ url: record.url, finalUrl: record.finalUrl, host, cited: record.cited === true });
+    if (!hosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) found.push({ url: record.url, finalUrl: record.finalUrl, host, cited: record.cited === true });
   }
   return found;
 }

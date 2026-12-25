@@ -376,6 +376,30 @@ test("a cited page that redirects to a host that the agent cannot reach requires
   }
 });
 
+test("a cited page that redirects to a subdomain of a cited host is reachable without limitations or warnings", async () => {
+  const workspace = workspaceWith();
+  try {
+    const out = workspace.out("redirected");
+    const final = "https://www.docs.example.test/a";
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === FEED) return { status: 200, headers: { "content-type": "application/rss+xml" }, body: feedOf([item("one", "One", 10)]) };
+      if (entry.url === `${DOCS}/a`) return Object.defineProperty(new Response(DOCS_V1[`${DOCS}/a`], { status: 200, headers: { "content-type": "text/html" } }), "url", { value: final });
+      if (entry.url === `${DOCS}/b`) return { status: 200, headers: { "content-type": "text/html" }, body: DOCS_V1[`${DOCS}/b`] };
+      return { status: 404, body: "missing" };
+    });
+    const result = await invoke(run, args(workspace, out), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    assert.deepEqual(manifest.citedPages.pages.map((page) => [page.url, page.state, page.finalUrl ?? null]), [[`${DOCS}/a`, "ok", final], [`${DOCS}/b`, "ok", null]]);
+    assert.equal(manifest.limitations.some((line) => line.includes("redirects to")), false);
+    assert.equal(result.stdout.includes("::warning::"), false);
+    assert.deepEqual(readJson(path.join(out, "sources", "changes.json")).unreachableRedirects, []);
+    assert.equal(fs.readFileSync(path.join(out, "sources", "changes.md"), "utf8").includes("## Redirects"), false);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
 test("AC42: an older page that redirects off-host is recorded and reported even when the landing page stays on its allowed host", async () => {
   const workspace = pagedWorkspace([[NEWS, "News"]]);
   try {

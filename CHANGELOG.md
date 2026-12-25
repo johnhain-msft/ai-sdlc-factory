@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- **Redirects that the agent cannot follow are reported.** When a watched URL, an older page it names, or a cited page redirects outside the agent's effective `network.allowed` hosts (watched, cited and the effective static OTLP endpoint host, including fleet and project overrides), `snapshot-watch-sources.mjs` records a limitation in `manifest.json`, prints a warning annotation, lists the redirect under `unreachableRedirects` in `changes.json` and adds a `## Redirects that the agent cannot follow` section to `changes.md`. The fix is to watch the URL on its final host, or, for a cited page, add the final host to `citedPages.hosts` so that `extractCitations()` does not filter it out; updating the citation to that host is optional.
+- **Redirects that the agent cannot follow are reported.** When a watched URL, an older page it names, or a cited page redirects outside the agent's effective `network.allowed` hosts (watched, cited and the effective static OTLP endpoint host, including fleet and project overrides, and their subdomains), `snapshot-watch-sources.mjs` records a limitation in `manifest.json`, prints a warning annotation, lists the redirect under `unreachableRedirects` in `changes.json` and adds a `## Redirects that the agent cannot follow` section to `changes.md`. The fix is to watch the URL on its final host, or, for a cited page, add the final host to `citedPages.hosts` so that `extractCitations()` does not filter it out; updating the citation to that host is optional.
 
 ### Fixed
 

@@ -105,6 +105,23 @@ test("a redirect within the hosts that the agent reaches is no limitation, and a
   }
 });
 
+test("a watched apex redirect to www is reachable without limitations or warnings", async () => {
+  const workspace = createSnapshotWorkspace({ placeholders: { [ORIGIN]: "https://example.org" } });
+  try {
+    const finalUrl = "https://www.example.org/changelog";
+    const result = await invoke(run, snapshotArgs(workspace), { fetch: pages({ "/changelog": redirectedTo(finalUrl) }) });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = manifestOf(workspace);
+    assert.equal(manifest.watchUrls[0].finalUrl, finalUrl);
+    assert.equal(manifest.limitations.some((line) => line.includes("redirects to")), false);
+    assert.equal(result.stdout.includes("::warning::"), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace.out, "sources", "changes.json"), "utf8")).unreachableRedirects, []);
+    assert.equal(fs.readFileSync(path.join(workspace.out, "sources", "changes.md"), "utf8").includes("## Redirects"), false);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
 test("the hosts that the agent reaches are those of the watched URLs and of the cited pages, compared without case", () => {
   const config = { watchUrls: [{ url: "https://Changelog.Example.test/a" }], citedPages: { hosts: ["Docs.Example.test"] } };
   const records = [
@@ -115,6 +132,28 @@ test("the hosts that the agent reaches are those of the watched URLs and of the 
   ];
   assert.deepEqual(unreachableRedirects(records, config), [{ url: "https://docs.example.test/d", finalUrl: "https://elsewhere.example.test/d", host: "elsewhere.example.test", cited: true }]);
   assert.deepEqual(unreachableRedirects(records, { watchUrls: config.watchUrls, citedPages: null }).map((item) => [item.host, item.cited]), [["docs.example.test", false], ["elsewhere.example.test", true]]);
+});
+
+test("watched and cited hosts allow their subdomains, but not a parent, sibling or lookalike host", () => {
+  const config = { watchUrls: [{ url: "https://example.org/changelog" }], citedPages: { hosts: ["Docs.Example.test"] } };
+  const watched = "https://example.org/changelog";
+  const cited = "https://docs.example.test/a";
+  const records = [
+    { url: watched, finalUrl: "https://WWW.Example.org/changelog" },
+    { url: watched, finalUrl: "https://deep.www.example.org/changelog" },
+    { url: cited, finalUrl: "https://www.docs.example.test/a", cited: true },
+    { url: cited, finalUrl: "https://deep.www.docs.example.test/a", cited: true },
+    { url: watched, finalUrl: "https://notexample.org/changelog" },
+    { url: watched, finalUrl: "https://www.example.org.evil.test/changelog" },
+    { url: cited, finalUrl: "https://example.test/a", cited: true },
+    { url: cited, finalUrl: "https://other.example.test/a", cited: true },
+  ];
+  assert.deepEqual(unreachableRedirects(records, config), [
+    { url: watched, finalUrl: "https://notexample.org/changelog", host: "notexample.org", cited: false },
+    { url: watched, finalUrl: "https://www.example.org.evil.test/changelog", host: "www.example.org.evil.test", cited: false },
+    { url: cited, finalUrl: "https://example.test/a", host: "example.test", cited: true },
+    { url: cited, finalUrl: "https://other.example.test/a", host: "other.example.test", cited: true },
+  ]);
 });
 
 test("redirects use exactly the renderer's effective hosts: fleet OTLP, project OTLP overrides and project-only field overrides", async (t) => {
@@ -135,7 +174,10 @@ test("redirects use exactly the renderer's effective hosts: fleet OTLP, project 
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(fs.readFileSync(work.path(project, "sources", "changes.json"), "utf8")).unreachableRedirects, [], project);
     assert.equal(result.stdout.includes("::warning::"), false, project);
-    assert.deepEqual(unreachableRedirects([{ url: "https://example.org/changelog", finalUrl: `https://${other}/news` }], await readProjectSources({ manifestPath: work.path("sdlc.yaml"), projectKey: project })).map((entry) => entry.host), [other]);
+    const config = await readProjectSources({ manifestPath: work.path("sdlc.yaml"), projectKey: project });
+    assert.deepEqual(unreachableRedirects([{ url: "https://example.org/changelog", finalUrl: `https://${other}/news` }], config).map((entry) => entry.host), [other]);
+    assert.deepEqual(unreachableRedirects([{ url: "https://example.org/changelog", finalUrl: `https://telemetry.${effective}/news` }], config), []);
+    assert.deepEqual(unreachableRedirects([{ url: "https://example.org/changelog", finalUrl: `https://telemetry.${other}/news` }], config).map((entry) => entry.host), [`telemetry.${other}`]);
   }
 });
 
