@@ -80,6 +80,7 @@ test("min-version states the gh-aw prerequisite of the package, and it is the ve
 });
 
 test("the license is the package's license, and the package README that gh aw add requires sits next to aw.yml", () => {
+  assert.equal(manifest.license, "Apache-2.0");
   assert.equal(manifest.license, packageJson.license);
   assert.ok(fs.existsSync(path.join(REPO_ROOT, "README.md")));
   assert.equal("docs" in manifest, false, "the manifest does not support a docs field");
