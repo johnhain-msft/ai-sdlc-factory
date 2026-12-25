@@ -26,10 +26,14 @@ function stepOf(front) {
   return step;
 }
 
+function execute(work, step, file) {
+  return spawnSync(findBash(), ["--noprofile", "--norc", "-c", step.run], { cwd: work.dir, env: { ...process.env, GH_AW_AGENT_OUTPUT: file.replace(/\\/g, "/") }, encoding: "utf8" });
+}
+
 function apply(work, step, output) {
   const file = work.path("agent-output.json");
-  if (output !== undefined) fs.writeFileSync(file, typeof output === "string" ? output : JSON.stringify(output));
-  const execution = spawnSync(findBash(), ["--noprofile", "--norc", "-c", step.run], { cwd: work.dir, env: { ...process.env, GH_AW_AGENT_OUTPUT: file.replace(/\\/g, "/") }, encoding: "utf8" });
+  if (output !== undefined) fs.writeFileSync(file, JSON.stringify(output));
+  const execution = execute(work, step, file);
   assert.equal(execution.status, 0, execution.stderr);
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
 }
@@ -86,10 +90,35 @@ test("T3: a missing or malformed PR output ID fails the pre-handler step before 
   for (const id of [undefined, "not-an-output-id"]) {
     const input = { items: [id === undefined ? { ...pull(), output_id: undefined } : pull(id), report()] };
     fs.writeFileSync(file, JSON.stringify(input));
-    const execution = spawnSync(findBash(), ["--noprofile", "--norc", "-c", step.run], { cwd: work.dir, env: { ...process.env, GH_AW_AGENT_OUTPUT: file.replace(/\\/g, "/") }, encoding: "utf8" });
+    const execution = execute(work, step, file);
     assert.notEqual(execution.status, 0);
     assert.equal(fs.readFileSync(file, "utf8"), JSON.stringify(input), "a failure leaves the artifact untouched, and gh-aw's handler step does not run");
   }
+});
+
+test("T3: the embedded step refuses an unparseable artifact before publication and leaves the original bytes alone", (t) => {
+  const { work, front } = rendered(t);
+  const step = stepOf(front);
+  const file = work.path("agent-output.json");
+  const incompleteDownload = '{"items":[';
+  fs.writeFileSync(file, incompleteDownload);
+  const run = execute(work, step, file);
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /SyntaxError/);
+  assert.equal(fs.readFileSync(file, "utf8"), incompleteDownload);
+  assert.equal(fs.existsSync(`${file}.sdlc-report-dependency.tmp`), false);
+});
+
+test("T3: replaying the embedded step does not rewrite an already sequenced artifact", (t) => {
+  const { work, front } = rendered(t);
+  const step = stepOf(front);
+  const file = work.path("agent-output.json");
+  const text = `${JSON.stringify({ items: [report({ "depends-on": pull().output_id }), pull()] }, null, 2)}\n`;
+  fs.writeFileSync(file, text);
+  const run = execute(work, step, file);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(fs.readFileSync(file, "utf8"), text);
+  assert.equal(fs.existsSync(`${file}.sdlc-report-dependency.tmp`), false);
 });
 
 test("T3: the agent is also told to pass the PR output ID, and the implementation workflow needs no sequencing step", (t) => {

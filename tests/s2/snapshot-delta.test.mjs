@@ -448,3 +448,36 @@ test("AC42: an older page that redirects off-host and fails still retains its fi
     workspace.cleanup();
   }
 });
+
+test("AC42: an older page redirected to an allowed subdomain retains its entries without a redirect limitation", async () => {
+  const workspace = pagedWorkspace([[NEWS, "News"]]);
+  try {
+    const older = `${NEWS}page/2/`;
+    const final = "https://www.news.example.test/changelog/page/2/";
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === NEWS) return { headers: { "content-type": "text/html" }, body: indexPage([["latest", "13"]], older) };
+      assert.equal(entry.url, older);
+      const body = indexPage([["from-older-page", "12"], ["old", "01"]]);
+      return Object.defineProperty(new Response(body, { headers: { "content-type": "text/html" } }), "url", { value: final });
+    });
+    const previous = writePrevious(workspace.out("previous"), [[NEWS, ["old"]]]);
+    const out = workspace.out("run");
+    const result = await invoke(run, pagedArgs(workspace, out, ["--previous", previous]), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(fetch.requests.map(({ url }) => url), [NEWS, older]);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    const [page] = manifest.watchUrls[0].olderPages;
+    assert.equal(page.finalUrl, final);
+    assert.equal(page.entries, 2);
+    assert.match(fs.readFileSync(path.join(out, page.snapshot), "utf8"), /from-older-page/);
+    assert.deepEqual(manifest.limitations, []);
+    const changes = readJson(path.join(out, "sources", "changes.json"));
+    assert.deepEqual(changes.newEntries.map(({ url }) => url), [`${NEWS}latest`, `${NEWS}from-older-page`]);
+    assert.deepEqual(changes.possibleGaps, []);
+    assert.deepEqual(changes.unreachableRedirects, []);
+    assert.doesNotMatch(result.stdout, /::warning::/);
+    assert.doesNotMatch(fs.readFileSync(path.join(out, "sources", "changes.md"), "utf8"), /^## Redirects/m);
+  } finally {
+    workspace.cleanup();
+  }
+});
