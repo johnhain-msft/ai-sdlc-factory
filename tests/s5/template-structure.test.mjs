@@ -67,12 +67,12 @@ test("the repository keeps node_modules and tarballs out of git, and writes ever
   assert.match(read(".gitattributes"), /^\* text=auto eol=lf$/m);
 });
 
-test("the license is MIT and its holder is the contributors of the project", () => {
+test("the license is Apache-2.0 and its canonical text is shipped", () => {
   const license = read("LICENSE");
-  assert.match(license, /^MIT License\n\nCopyright \(c\) \d{4} ai-sdlc-factory contributors\n/);
-  assert.match(license, /Permission is hereby granted, free of charge, to any person obtaining a copy/);
-  assert.match(license, /THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND/);
-  assert.equal(pkg.license, "MIT");
+  assert.match(license, /^\s*Apache License\n\s*Version 2\.0, January 2004\n\s*http:\/\/www\.apache\.org\/licenses\//);
+  assert.match(license, /TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION/);
+  assert.match(license, /Unless required by applicable law or agreed to in writing/);
+  assert.equal(pkg.license, "Apache-2.0");
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { renderFleet } from "../../src/reconcile.mjs";
+import { GH_AW_DEFAULT_BASH, renderFleet } from "../../src/reconcile.mjs";
 import { STRATEGY_SCANNERS } from "../../src/lib/upkeep-strategies.mjs";
 import {
   abs,
@@ -113,7 +113,7 @@ function assertContract(frontmatter, project) {
   assert.deepEqual(frontmatter["mcp-servers"], audit.knowledgeSources.mcpServers);
   assert.ok(Array.isArray(frontmatter["pre-agent-steps"]) && Array.isArray(frontmatter["post-steps"]));
   const outputs = frontmatter["safe-outputs"];
-  assert.deepEqual(Object.keys(outputs).sort(), ["create-issue", "create-pull-request", "github-app", "report-failure-as-issue", "threat-detection"]);
+  assert.deepEqual(Object.keys(outputs).sort(), ["create-issue", "create-pull-request", "github-app", "report-failure-as-issue", "steps", "threat-detection"]);
   assert.deepEqual(outputs["create-issue"], {
     "target-repo": project.repo,
     "title-prefix": "[sdlc-drift] ",
@@ -145,7 +145,7 @@ function assertContract(frontmatter, project) {
   assert.equal(handler["exclude-lock-yml"], true);
   assert.deepEqual(handler["protected-files"], { policy: "blocked", exclude: preset.protectedFilesExclude });
   assert.equal(handler["auto-merge"], false);
-  assert.equal(handler["fallback-as-issue"], true);
+  assert.equal(handler["fallback-as-issue"], false, "a push that the target refuses fails the run, which escalates and is no baseline, instead of filing the changes as an issue (SPEC-02 AC31)");
   assert.equal(handler.max, 1);
   assert.equal(handler["max-patch-size"], 10240);
   assert.ok(frontmatter.engine, "an engine key is rendered");
@@ -357,7 +357,7 @@ test("AC25: agentSandbox.installDependencies adds one last pre-agent step, after
   assert.deepEqual(steps[6], { name: "Install target checkout dependencies for in-sandbox validation", "working-directory": "alpha-service", run: "npm ci --ignore-scripts" });
 });
 
-test("AC22: agentSandbox.bashCommands extend the bash allowlist with the words that they name, sorted and once each, and nothing else of the workflow changes", () => {
+test("AC22: agentSandbox.bashCommands extend the bash allowlist with the words that they name, sorted and once each, and nothing else of the workflow changes but the prompt's naming of that list", () => {
   const plain = renderSandbox(undefined);
   const extended = renderSandbox({ bashCommands: ["xargs", "awk", "git", "rg", "python3"] });
   assert.deepEqual(extended.frontmatter.tools.bash, [...new Set([...plain.frontmatter.tools.bash, "awk", "python3", "rg", "xargs"])].sort());
@@ -366,7 +366,22 @@ test("AC22: agentSandbox.bashCommands extend the bash allowlist with the words t
   assert.ok(plain.frontmatter.tools.bash.includes("curl"), "the renderer, not the manifest, adds curl, with the URL permission that bounds it");
   const without = (workflow) => ({ ...workflow.frontmatter, tools: { ...workflow.frontmatter.tools, bash: null } });
   assert.deepEqual(without(extended), without(plain));
-  assert.equal(extended.body, plain.body);
+  // the prompt names what Copilot may run: tools.bash and the commands that gh-aw adds to it when it compiles the lock
+  const named = (workflow) => `The shell runs only these commands: ${[...new Set([...workflow.frontmatter.tools.bash, ...GH_AW_DEFAULT_BASH])].sort().map((word) => `\`${word}\``).join(", ")}.`;
+  for (const workflow of [plain, extended]) assert.ok(workflow.body.includes(named(workflow)), "the prompt names the list that the lock allows");
+  assert.equal(extended.body.replace(named(extended), "<list>"), plain.body.replace(named(plain), "<list>"), "and the prompt changes nowhere else");
+});
+
+test("the allowlist paragraph names Copilot's file tools to Copilot alone: another engine that enforces an allowlist is pointed at its own built-in tools", () => {
+  const claude = renderMinimal((copy) => (copy.engineApiKeySecret = "ANTHROPIC_API_KEY"), withRequest({ engineAuthMode: "api-key" }));
+  assert.ok(claude.ok, JSON.stringify(claude.errors));
+  for (const id of ["drift-alpha-service", "implement-alpha-service"]) {
+    const { frontmatter, body } = claude.workflow(id);
+    assert.equal(frontmatter.engine.id, "claude", id);
+    assert.ok(body.includes("The shell runs only these commands:"), `${id}: claude enforces an allowlist, so the prompt names it`);
+    assert.equal(body.includes("`view`, `glob` and `grep`"), false, `${id}: those are the names of Copilot's tools`);
+    assert.ok(body.includes("Read, list and search files with the built-in file tools of the engine, and write them with the edit tool."), id);
+  }
 });
 
 test("AC22: a manifest cannot give a drift agent gh, curl or wget, in any case, and the refusal names the entry", () => {
@@ -386,6 +401,7 @@ test("AC71: an engine that cannot enforce an allowlist keeps the wildcard that t
   assert.equal(codex.frontmatter.engine.id, "codex");
   assert.deepEqual(codex.frontmatter.tools.bash, ["*"]);
   assert.equal("args" in codex.frontmatter.engine, false, "--allow-url is a Copilot flag: another engine gets none, and the firewall alone bounds its shell");
+  assert.equal(codex.body.includes("The shell runs only these commands"), false, "a prompt names an allowlist only where the engine enforces one");
   assert.equal(codex.frontmatter["pre-agent-steps"].length, 7, "the install step does not depend on the engine");
 });
 

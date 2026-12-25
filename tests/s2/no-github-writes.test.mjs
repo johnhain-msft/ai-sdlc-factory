@@ -109,6 +109,7 @@ test("AC39: the suite has the files that this run covers, and no other test file
     "c5-checkout.test.mjs",
     "c5-ownership.test.mjs",
     "dispatch-inputs.test.mjs",
+    "drift-report-dependency.test.mjs",
     "e5-upkeep-wiring.test.mjs",
     "escalate-fallback.test.mjs",
     "gate-failure-escalation.test.mjs",

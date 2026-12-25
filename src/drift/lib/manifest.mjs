@@ -3,6 +3,7 @@
 // schemas/sdlc.schema.json when it was reconciled; these readers check again what they rely on, so that a damaged file stops the run instead of changing it.
 
 import nodeFs from "node:fs";
+import { driftNetworkHosts, effectiveOtlpEndpoint } from "../../lib/drift-hosts.mjs";
 import { assertRelativePattern } from "./glob.mjs";
 import { loadYaml } from "./yaml-load.mjs";
 
@@ -78,10 +79,10 @@ async function readManifestProject({ manifestPath, projectKey, fs, parser }) {
 
 /**
  * @returns {Promise<{ projectKey: string, repo: string, watchUrls: { url: string, label: string, kind: string }[], packageManifests: string[],
- *   citedPages: { include: string[], hosts: string[], maxPages: number } | null }>}
+ *   citedPages: { include: string[], hosts: string[], maxPages: number } | null, networkHosts: string[] }>}
  */
 export async function readProjectSources({ manifestPath, projectKey, fs = nodeFs, parser = "auto" }) {
-  const { project } = await readManifestProject({ manifestPath, projectKey, fs, parser });
+  const { document, project } = await readManifestProject({ manifestPath, projectKey, fs, parser });
   const audit = project.driftAudit;
   if (!isObject(audit)) throw new Error(`the project '${projectKey}' has no driftAudit block`);
   const sources = isObject(audit.knowledgeSources) ? audit.knowledgeSources : {};
@@ -101,7 +102,9 @@ export async function readProjectSources({ manifestPath, projectKey, fs = nodeFs
     if (typeof pattern !== "string") throw new Error(`a packageManifests entry of '${projectKey}' is not a string`);
     return assertRelativePattern(pattern);
   });
-  return { projectKey, repo: typeof project.repo === "string" ? project.repo : "", watchUrls, packageManifests, citedPages: citedPagesOf(sources.citedPages, projectKey) };
+  const citedPages = citedPagesOf(sources.citedPages, projectKey);
+  const endpoint = effectiveOtlpEndpoint(document.observability?.otlp, audit.observability?.otlp);
+  return { projectKey, repo: typeof project.repo === "string" ? project.repo : "", watchUrls, packageManifests, citedPages, networkHosts: driftNetworkHosts({ watchUrls, citedPages }, endpoint) };
 }
 
 /** A list of non-empty strings (a missing list is empty). */

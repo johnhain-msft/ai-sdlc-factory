@@ -167,8 +167,9 @@ test("AC62: a hostile MCP server key is serialised as a quoted key, not as struc
 
 test("AC62: renderer-built expressions are the only ones in a generated file", async () => {
   const { files } = await renderHostile(hostileManifest(TRICKY[1]));
-  // needs.safe_outputs... and the correlation fallback are the two expressions of the implement_report job (SPEC-02 AC46)
-  const allowed = /^(?:vars\.APP_CLIENT_ID|secrets\.APP_PRIVATE_KEY|secrets\.COPILOT_GITHUB_TOKEN|secrets\.GITHUB_TOKEN|github\.[a-z_.]+|inputs\.[a-z_]+|steps\.app_token\.outputs\.token|steps\.onboard_app_token\.outputs\.token|steps\.onboard_repositories\.outputs\.names|matrix\.[A-Za-z]+|toJSON\([^)]*\)|needs\.safe_outputs\.outputs\.created_issue_number|inputs\.correlation_id \|\| format\('run-\{0\}-\{1\}', github\.run_id, github\.run_attempt\))$/;
+  // needs.safe_outputs...created_issue_number and the correlation fallback are the two expressions of the implement_report job (SPEC-02 AC46);
+  // needs.safe_outputs...code_push_failure_errors reaches the escalation step through its environment only (SPEC-02 AC31)
+  const allowed = /^(?:vars\.APP_CLIENT_ID|secrets\.APP_PRIVATE_KEY|secrets\.COPILOT_GITHUB_TOKEN|secrets\.GITHUB_TOKEN|github\.[a-z_.]+|inputs\.[a-z_]+|steps\.app_token\.outputs\.token|steps\.onboard_app_token\.outputs\.token|steps\.onboard_repositories\.outputs\.names|steps\.setup-agent-output-env\.outputs\.GH_AW_AGENT_OUTPUT|matrix\.[A-Za-z]+|toJSON\([^)]*\)|needs\.safe_outputs\.outputs\.created_issue_number|needs\.safe_outputs\.outputs\.code_push_failure_errors|inputs\.correlation_id \|\| format\('run-\{0\}-\{1\}', github\.run_id, github\.run_attempt\))$/;
   for (const [name, text] of files) {
     for (const match of text.matchAll(/\$\{\{\s*([^}]*?)\s*\}\}/g)) assert.match(match[1], allowed, `${name}: \${{ ${match[1]} }}`);
   }

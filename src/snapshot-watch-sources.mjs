@@ -31,7 +31,8 @@ import { outDirectory, resolveIo, runAsMain, stableJson } from "./drift/lib/cli.
 import { parseManifestFile } from "./drift/lib/dependencies.mjs";
 import { listFiles, matchesGlob } from "./drift/lib/glob.mjs";
 import { readProjectSources } from "./drift/lib/manifest.mjs";
-import { buildIndex, compareWithPrevious, digestSnapshot, ENTRY_KINDS, extractCitations, rankCitations, renderChangesMarkdown, usableIndex } from "./drift/lib/watch-digest.mjs";
+import { buildIndex, compareWithPrevious, digestSnapshot, ENTRY_KINDS, extractCitations, rankCitations, redirectLimitation, renderChangesMarkdown, usableIndex } from "./drift/lib/watch-digest.mjs";
+import { driftNetworkHosts } from "./lib/drift-hosts.mjs";
 import { manifestPathIn, ManifestLocationError } from "./lib/manifest-location.mjs";
 
 const OPTIONS = {
@@ -199,15 +200,16 @@ async function snapshotCitedPages(cited, checkout, { fetch, fs, now, timeoutMs, 
       continue;
     }
     const { record, file } = await snapshotUrl({ url: page.url, label: page.url, kind: "docs" }, { fetch, timeoutMs, maxBytes });
+    const moved = record.finalUrl ? { finalUrl: record.finalUrl } : {};
     if (!file) {
-      records.push({ ...base, state: "failed", status: record.status, snapshot: null, textSha256: null, error: record.error });
+      records.push({ ...base, ...moved, state: "failed", status: record.status, snapshot: null, textSha256: null, error: record.error });
       limitations.push(`${page.url} (cited page): ${record.error}`);
       continue;
     }
     const digest = digestSnapshot({ url: page.url, kind: "docs", contentType: record.contentType, bytes: file.data });
     const snapshot = `sources/cited/${snapshotName(page.url, "text/plain")}`;
     files.set(snapshot, Buffer.from(`${digest.text}\n`, "utf8"));
-    records.push({ ...base, state: "ok", status: record.status, snapshot, textSha256: digest.textSha256, error: null });
+    records.push({ ...base, ...moved, state: "ok", status: record.status, snapshot, textSha256: digest.textSha256, error: null });
   }
   if (skipped > 0) limitations.push(`${skipped} cited page(s) were not fetched: the ${Math.round(budgetMs / 1000)} s budget for cited pages ran out`);
   return { scannedFiles, citedUrls, records, files, limitations };
@@ -260,15 +262,16 @@ async function readOlderPages(entry, first, known, { fetch, timeoutMs, maxBytes,
     }
     visited.add(url);
     const { record, file } = await snapshotUrl({ url, label: entry.label, kind: entry.kind }, { fetch, timeoutMs, maxBytes });
+    const moved = record.finalUrl ? { finalUrl: record.finalUrl } : {};
     if (!file) {
-      pages.push({ url, state: "failed", status: record.status, snapshot: null, entries: 0, error: record.error });
+      pages.push({ url, state: "failed", status: record.status, snapshot: null, entries: 0, error: record.error, ...moved });
       limitations.push(`${url} (older page of ${entry.url}): ${record.error}`);
       stop = "failed";
       break;
     }
     files.push(file);
     const digest = digestSnapshot({ url, kind: entry.kind, contentType: record.contentType, bytes: file.data });
-    pages.push({ url, state: "ok", status: record.status, snapshot: record.snapshot, entries: digest.entries.length, error: null });
+    pages.push({ url, state: "ok", status: record.status, snapshot: record.snapshot, entries: digest.entries.length, error: null, ...moved });
     let added = 0;
     for (const item of digest.entries) {
       if (listed.has(item.url)) continue;
@@ -282,6 +285,30 @@ async function readOlderPages(entry, first, known, { fetch, timeoutMs, maxBytes,
     else next = digest.nextPage;
   }
   return { entries, pages, files, limitations, stop };
+}
+
+/**
+ * The records whose redirect leaves the hosts that the agent of the workflow reaches: the watched, cited and effective OTLP hosts that the renderer
+ * puts on network.allowed (SPEC-02 AC3, AC43). The firewall also reaches subdomains of each listed host. This step follows a redirect itself,
+ * outside the firewall, but the agent cannot: it cannot open such a source, or what the source links to, through the redirect (github.blog redirected
+ * every changelog URL to blog.github.com, and the agent of a live run could open none of the posts that its work list named).
+ * @param {{ url: string, finalUrl?: string, cited?: boolean }[]} records the watched URLs, older pages and, marked `cited`, the cited pages
+ * @param {{ watchUrls: { url: string }[], citedPages: { hosts: string[] } | null, networkHosts?: string[] }} config
+ */
+export function unreachableRedirects(records, config) {
+  const hosts = [...new Set((config.networkHosts ?? driftNetworkHosts(config)).map((host) => host.toLowerCase()))];
+  const found = [];
+  for (const record of records) {
+    if (typeof record?.finalUrl !== "string") continue;
+    let host;
+    try {
+      host = new URL(record.finalUrl).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    if (!hosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) found.push({ url: record.url, finalUrl: record.finalUrl, host, cited: record.cited === true });
+  }
+  return found;
 }
 
 /** What --previous holds: the baseline that drift/previous-watch-index.mjs found (or why there is none) and, when found, its watch index. */
@@ -392,13 +419,18 @@ export async function run(argv, ioInput = {}) {
       for (const [relative, data] of cited.files) writes.set(relative, data);
       limitations.push(...cited.limitations);
     }
+    const redirects = unreachableRedirects([...urlRecords, ...urlRecords.flatMap((record) => record.olderPages ?? []), ...(cited?.records ?? []).map((record) => ({ ...record, cited: true }))], config);
+    for (const redirect of redirects) {
+      limitations.push(redirectLimitation(redirect));
+      io.stdout(`::warning::${redirectLimitation(redirect)}\n`);
+    }
     const manifest = { version: 1, project, watchUrls: urlRecords, packageManifests: patternRecords, limitations };
     if (cited !== null) {
       manifest.citedPages = { include: config.citedPages.include, hosts: config.citedPages.hosts, maxPages: config.citedPages.maxPages, scannedFiles: cited.scannedFiles, citedUrls: cited.citedUrls, pages: cited.records };
     }
 
     const current = { project, sources, citedPages: cited?.records ?? [] };
-    const changes = compareWithPrevious({ current, previous: previous.index, baseline: previous.baseline });
+    const changes = { ...compareWithPrevious({ current, previous: previous.index, baseline: previous.baseline }), unreachableRedirects: redirects };
     writes.set("sources/watch-index.json", stableJson(buildIndex(current)));
     writes.set("sources/changes.json", stableJson(changes));
     writes.set("sources/changes.md", renderChangesMarkdown(changes));

@@ -271,10 +271,10 @@ test("the development commands of the README are commands of this repository", (
   assert.match(body, /`examples\/` is a synthetic reference preset/);
 });
 
-test("the README ends with the license, which is MIT, and the LICENSE file says so", () => {
-  assert.match(section("License"), /MIT\. See \[LICENSE\]\(LICENSE\)\./);
-  assert.match(read("LICENSE"), /^MIT License\n/);
-  assert.equal(pkg.license, "MIT");
+test("the README ends with the Apache-2.0 license, and the LICENSE file and package agree", () => {
+  assert.match(section("License"), /Apache-2\.0\. See \[LICENSE\]\(LICENSE\)\./);
+  assert.match(read("LICENSE"), /^\s*Apache License\n\s*Version 2\.0, January 2004\n\s*http:\/\/www\.apache\.org\/licenses\//);
+  assert.equal(pkg.license, "Apache-2.0");
 });
 
 test("the sections of the README come in the order in which you need them", () => {

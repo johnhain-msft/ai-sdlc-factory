@@ -5,12 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import YAML from "yaml";
-import { run } from "../../src/snapshot-watch-sources.mjs";
+import { run, unreachableRedirects } from "../../src/snapshot-watch-sources.mjs";
 import { parseManifestFile } from "../../src/drift/lib/dependencies.mjs";
 import { globToRegExp, listFiles, matchesGlob } from "../../src/drift/lib/glob.mjs";
 import { readProjectSources } from "../../src/drift/lib/manifest.mjs";
 import { parseYamlSubset, YamlSubsetError } from "../../src/drift/lib/yaml-subset.mjs";
 import { loadYaml } from "../../src/drift/lib/yaml-load.mjs";
+import { renderFleet } from "../../src/reconcile.mjs";
+import { createWorkspace, referenceRequest } from "../helpers/mini-fleet.mjs";
+import { frontmatterOf } from "../helpers/rendered.mjs";
 import { abs, DRIFT_KEYS, driftWorkflow, hashTree, listTree, readText, REPO_ROOT, script, tempDir } from "./helpers/fixtures.mjs";
 import { createSnapshotWorkspace, invoke } from "./helpers/run-script.mjs";
 import { cleanEnv, createFakeFetch, hangUntilAbort, runNode, startStubServer } from "./helpers/stub-server.mjs";
@@ -58,6 +61,123 @@ test("AC11: a 200, a 404 and a slow response give three manifest records (two fa
     assert.ok(manifest.limitations.some((line) => line.startsWith(`${ORIGIN}/slow: timed out`)));
   } finally {
     workspace.cleanup();
+  }
+});
+
+/** A response to a request that the server redirected: fetch reports the URL that it ended at. */
+const redirectedTo = (url, body = "<html><body>Release 18.0.0</body></html>") => () =>
+  Object.defineProperty(new Response(body, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }), "url", { value: url });
+
+test("a watched URL that redirects to a host that the agent cannot reach is a limitation, a warning of the run and a section of the work list", async () => {
+  // a live run: github.blog answered every changelog URL with a 301 to blog.github.com, which the agent's firewall did not allow, and the
+  // agent could open no post that the snapshot listed (awf-sni-guard)
+  const workspace = createSnapshotWorkspace();
+  try {
+    const result = await invoke(run, snapshotArgs(workspace), { fetch: pages({ "/changelog": redirectedTo("https://moved.example.test/changelog") }) });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = manifestOf(workspace);
+    assert.equal(manifest.watchUrls[0].finalUrl, "https://moved.example.test/changelog");
+    const line = `${ORIGIN}/changelog redirects to https://moved.example.test/changelog, on moved.example.test, which the agent cannot reach: it cannot open this source or the pages that it links to through the redirect. Watch the URL on moved.example.test instead.`;
+    assert.ok(manifest.limitations.includes(line), JSON.stringify(manifest.limitations));
+    assert.ok(result.stdout.split("\n").includes(`::warning::${line}`), result.stdout);
+    const changes = JSON.parse(fs.readFileSync(path.join(workspace.out, "sources", "changes.json"), "utf8"));
+    assert.deepEqual(changes.unreachableRedirects, [{ url: `${ORIGIN}/changelog`, finalUrl: "https://moved.example.test/changelog", host: "moved.example.test", cited: false }]);
+    const markdown = fs.readFileSync(path.join(workspace.out, "sources", "changes.md"), "utf8");
+    assert.ok(markdown.includes(`## Redirects that the agent cannot follow (1)\n\n- ${line}\n`), markdown);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("a redirect within the hosts that the agent reaches is no limitation, and a run without one has no such section", async () => {
+  for (const reply of [redirectedTo(`${ORIGIN}/changelog/`), null]) {
+    const workspace = createSnapshotWorkspace();
+    try {
+      const result = await invoke(run, snapshotArgs(workspace), { fetch: pages(reply === null ? {} : { "/changelog": reply }) });
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(manifestOf(workspace).limitations.some((line) => line.includes("redirects to")), false);
+      assert.equal(result.stdout.includes("::warning::"), false);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace.out, "sources", "changes.json"), "utf8")).unreachableRedirects, []);
+      assert.equal(fs.readFileSync(path.join(workspace.out, "sources", "changes.md"), "utf8").includes("## Redirects"), false);
+    } finally {
+      workspace.cleanup();
+    }
+  }
+});
+
+test("a watched apex redirect to www is reachable without limitations or warnings", async () => {
+  const workspace = createSnapshotWorkspace({ placeholders: { [ORIGIN]: "https://example.org" } });
+  try {
+    const finalUrl = "https://www.example.org/changelog";
+    const result = await invoke(run, snapshotArgs(workspace), { fetch: pages({ "/changelog": redirectedTo(finalUrl) }) });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = manifestOf(workspace);
+    assert.equal(manifest.watchUrls[0].finalUrl, finalUrl);
+    assert.equal(manifest.limitations.some((line) => line.includes("redirects to")), false);
+    assert.equal(result.stdout.includes("::warning::"), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace.out, "sources", "changes.json"), "utf8")).unreachableRedirects, []);
+    assert.equal(fs.readFileSync(path.join(workspace.out, "sources", "changes.md"), "utf8").includes("## Redirects"), false);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("the hosts that the agent reaches are those of the watched URLs and of the cited pages, compared without case", () => {
+  const config = { watchUrls: [{ url: "https://Changelog.Example.test/a" }], citedPages: { hosts: ["Docs.Example.test"] } };
+  const records = [
+    { url: "https://changelog.example.test/a", finalUrl: "https://docs.example.test/a" },
+    { url: "https://changelog.example.test/b", finalUrl: "https://CHANGELOG.example.test/b/" },
+    { url: "https://changelog.example.test/c" },
+    { url: "https://docs.example.test/d", finalUrl: "https://elsewhere.example.test/d", cited: true },
+  ];
+  assert.deepEqual(unreachableRedirects(records, config), [{ url: "https://docs.example.test/d", finalUrl: "https://elsewhere.example.test/d", host: "elsewhere.example.test", cited: true }]);
+  assert.deepEqual(unreachableRedirects(records, { watchUrls: config.watchUrls, citedPages: null }).map((item) => [item.host, item.cited]), [["docs.example.test", false], ["elsewhere.example.test", true]]);
+});
+
+test("watched and cited hosts allow their subdomains, but not a parent, sibling or lookalike host", () => {
+  const config = { watchUrls: [{ url: "https://example.org/changelog" }], citedPages: { hosts: ["Docs.Example.test"] } };
+  const watched = "https://example.org/changelog";
+  const cited = "https://docs.example.test/a";
+  const records = [
+    { url: watched, finalUrl: "https://WWW.Example.org/changelog" },
+    { url: watched, finalUrl: "https://deep.www.example.org/changelog" },
+    { url: cited, finalUrl: "https://www.docs.example.test/a", cited: true },
+    { url: cited, finalUrl: "https://deep.www.docs.example.test/a", cited: true },
+    { url: watched, finalUrl: "https://notexample.org/changelog" },
+    { url: watched, finalUrl: "https://www.example.org.evil.test/changelog" },
+    { url: cited, finalUrl: "https://example.test/a", cited: true },
+    { url: cited, finalUrl: "https://other.example.test/a", cited: true },
+  ];
+  assert.deepEqual(unreachableRedirects(records, config), [
+    { url: watched, finalUrl: "https://notexample.org/changelog", host: "notexample.org", cited: false },
+    { url: watched, finalUrl: "https://www.example.org.evil.test/changelog", host: "www.example.org.evil.test", cited: false },
+    { url: cited, finalUrl: "https://example.test/a", host: "example.test", cited: true },
+    { url: cited, finalUrl: "https://other.example.test/a", host: "other.example.test", cited: true },
+  ]);
+});
+
+test("redirects use exactly the renderer's effective hosts: fleet OTLP, project OTLP overrides and project-only field overrides", async (t) => {
+  const work = createWorkspace(t, { mutate: (manifest) => {
+    manifest.observability = { otlp: { endpoint: "https://Fleet.Collector.Example.test:4318/v1/traces" } };
+    manifest.projects[0].driftAudit.observability = { otlp: { ifMissing: "warn" } };
+    manifest.projects[1].driftAudit.observability = { otlp: { endpoint: "https://Project.Collector.Example.test:4318/v1/traces" } };
+  } });
+  const rendered = renderFleet(referenceRequest(), { cwd: work.dir });
+  assert.equal(rendered.ok, true, JSON.stringify(rendered.result));
+  for (const [project, effective, other] of [["docs-site", "fleet.collector.example.test", "project.collector.example.test"], ["lab-content", "project.collector.example.test", "fleet.collector.example.test"]]) {
+    const workflow = frontmatterOf(rendered.files.get(`.github/workflows/drift-${project}.md`));
+    assert.deepEqual(workflow.network.allowed, ["example.org", effective]);
+    const result = await invoke(run, ["--out", work.path(project), "--project", project, "--manifest", work.path("sdlc.yaml")], { fetch: createFakeFetch((entry) => {
+      if (entry.url === "https://example.org/changelog") return Object.defineProperty(new Response("<html><body>News</body></html>", { headers: { "content-type": "text/html" } }), "url", { value: `https://${effective}/news` });
+      return { status: 404, body: "missing" };
+    }) });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(fs.readFileSync(work.path(project, "sources", "changes.json"), "utf8")).unreachableRedirects, [], project);
+    assert.equal(result.stdout.includes("::warning::"), false, project);
+    const config = await readProjectSources({ manifestPath: work.path("sdlc.yaml"), projectKey: project });
+    assert.deepEqual(unreachableRedirects([{ url: "https://example.org/changelog", finalUrl: `https://${other}/news` }], config).map((entry) => entry.host), [other]);
+    assert.deepEqual(unreachableRedirects([{ url: "https://example.org/changelog", finalUrl: `https://telemetry.${effective}/news` }], config), []);
+    assert.deepEqual(unreachableRedirects([{ url: "https://example.org/changelog", finalUrl: `https://telemetry.${other}/news` }], config).map((entry) => entry.host), [`telemetry.${other}`]);
   }
 });
 
@@ -274,7 +394,7 @@ test("AC11: the manifest reader refuses what the snapshot must not rely on: a wi
     };
     const project = (extra = "") => `projects:\n  - projectKey: p\n    repo: o/r\n    driftAudit:\n      knowledgeSources:\n        watchUrls:\n          - url: https://example.org/a\n            label: A\n            kind: docs\n${extra}`;
     const ok = await readProjectSources({ manifestPath: write("ok.yaml", project("        packageManifests:\n          - package.json\n")), projectKey: "p" });
-    assert.deepEqual(ok, { projectKey: "p", repo: "o/r", watchUrls: [{ url: "https://example.org/a", label: "A", kind: "docs" }], packageManifests: ["package.json"], citedPages: null });
+    assert.deepEqual(ok, { projectKey: "p", repo: "o/r", watchUrls: [{ url: "https://example.org/a", label: "A", kind: "docs" }], packageManifests: ["package.json"], citedPages: null, networkHosts: ["example.org"] });
     const cited = (block) => project(`        citedPages:\n${block}`);
     const withCited = await readProjectSources({ manifestPath: write("cited.yaml", cited("          include: [labs/**/*.md]\n          hosts: [Docs.GitHub.com]\n")), projectKey: "p" });
     assert.deepEqual(withCited.citedPages, { include: ["labs/**/*.md"], hosts: ["docs.github.com"], maxPages: 50 }, "maxPages defaults to 50 and a host is matched in lower case");

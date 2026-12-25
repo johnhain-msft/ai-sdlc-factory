@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { run } from "../../src/snapshot-watch-sources.mjs";
+import { extractCitations } from "../../src/drift/lib/watch-digest.mjs";
 import { hashTree, listTree, tempDir } from "./helpers/fixtures.mjs";
 import { invoke } from "./helpers/run-script.mjs";
 import { createFakeFetch } from "./helpers/stub-server.mjs";
@@ -341,6 +342,141 @@ test("AC42: an older page that adds no new entry ends the read (github.blog serv
     assert.deepEqual(changes.possibleGaps, [], "the feed reached 'old', and the index lists the same entries: one stream that reaches the baseline");
     const [index1] = readJson(path.join(out, "sources", "manifest.json")).watchUrls;
     assert.deepEqual(index1.olderPages.map((page) => [page.url, page.entries]), [[`${NEWS}page/2/`, 2]]);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("a cited page that redirects to a host that the agent cannot reach requires adding that host to citedPages.hosts; a redirect within a cited host is not reported", async () => {
+  const workspace = workspaceWith();
+  try {
+    const out = workspace.out("redirected");
+    // fetch reports the URL that a request ended at after its redirects
+    const movedTo = (url, page) => Object.defineProperty(new Response(page, { status: 200, headers: { "content-type": "text/html" } }), "url", { value: url });
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === FEED) return { status: 200, headers: { "content-type": "application/rss+xml" }, body: feedOf([item("one", "One", 10)]) };
+      if (entry.url === `${DOCS}/a`) return movedTo("https://learn.example.test/a", DOCS_V1[`${DOCS}/a`]);
+      if (entry.url === `${DOCS}/b`) return movedTo(`${DOCS}/b/`, DOCS_V1[`${DOCS}/b`]);
+      return { status: 404, body: "missing" };
+    });
+    const result = await invoke(run, args(workspace, out), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    assert.deepEqual(manifest.citedPages.pages.map((page) => [page.url, page.state, page.finalUrl ?? null]), [[`${DOCS}/a`, "ok", "https://learn.example.test/a"], [`${DOCS}/b`, "ok", `${DOCS}/b/`]]);
+    const line = `${DOCS}/a redirects to https://learn.example.test/a, on learn.example.test, which the agent cannot reach: it cannot open this cited page or the pages that it links to through the redirect. You must add learn.example.test to citedPages.hosts; you can also update the citation to that host.`;
+    assert.ok(manifest.limitations.includes(line), JSON.stringify(manifest.limitations));
+    assert.deepEqual(extractCitations("https://learn.example.test/a", ["docs.example.test"]), [], "changing only the citation drops it from the next snapshot");
+    assert.deepEqual(extractCitations("https://learn.example.test/a", ["docs.example.test", "learn.example.test"]), ["https://learn.example.test/a"]);
+    assert.equal(manifest.limitations.filter((entry) => entry.includes("redirects to")).length, 1, "the redirect within the cited host is no limitation");
+    assert.ok(result.stdout.split("\n").includes(`::warning::${line}`), result.stdout);
+    assert.deepEqual(readJson(path.join(out, "sources", "changes.json")).unreachableRedirects, [{ url: `${DOCS}/a`, finalUrl: "https://learn.example.test/a", host: "learn.example.test", cited: true }]);
+    assert.ok(fs.readFileSync(path.join(out, "sources", "changes.md"), "utf8").includes(`## Redirects that the agent cannot follow (1)\n\n- ${line}\n`));
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("a cited page that redirects to a subdomain of a cited host is reachable without limitations or warnings", async () => {
+  const workspace = workspaceWith();
+  try {
+    const out = workspace.out("redirected");
+    const final = "https://www.docs.example.test/a";
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === FEED) return { status: 200, headers: { "content-type": "application/rss+xml" }, body: feedOf([item("one", "One", 10)]) };
+      if (entry.url === `${DOCS}/a`) return Object.defineProperty(new Response(DOCS_V1[`${DOCS}/a`], { status: 200, headers: { "content-type": "text/html" } }), "url", { value: final });
+      if (entry.url === `${DOCS}/b`) return { status: 200, headers: { "content-type": "text/html" }, body: DOCS_V1[`${DOCS}/b`] };
+      return { status: 404, body: "missing" };
+    });
+    const result = await invoke(run, args(workspace, out), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    assert.deepEqual(manifest.citedPages.pages.map((page) => [page.url, page.state, page.finalUrl ?? null]), [[`${DOCS}/a`, "ok", final], [`${DOCS}/b`, "ok", null]]);
+    assert.equal(manifest.limitations.some((line) => line.includes("redirects to")), false);
+    assert.equal(result.stdout.includes("::warning::"), false);
+    assert.deepEqual(readJson(path.join(out, "sources", "changes.json")).unreachableRedirects, []);
+    assert.equal(fs.readFileSync(path.join(out, "sources", "changes.md"), "utf8").includes("## Redirects"), false);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("AC42: an older page that redirects off-host is recorded and reported even when the landing page stays on its allowed host", async () => {
+  const workspace = pagedWorkspace([[NEWS, "News"]]);
+  try {
+    const older = `${NEWS}page/2/`;
+    const final = "https://archive.example.test/changelog/page/2/";
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === NEWS) return { status: 200, headers: { "content-type": "text/html" }, body: indexPage([["new", "12"]], older) };
+      if (entry.url === older) return Object.defineProperty(new Response(indexPage([["old", "01"]]), { status: 200, headers: { "content-type": "text/html" } }), "url", { value: final });
+      return { status: 404, body: "missing" };
+    });
+    const previous = writePrevious(workspace.out("previous"), [[NEWS, ["old"]]]);
+    const out = workspace.out("run");
+    const result = await invoke(run, pagedArgs(workspace, out, ["--previous", previous]), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    assert.equal(manifest.watchUrls[0].finalUrl, undefined, "the landing page did not redirect");
+    assert.equal(manifest.watchUrls[0].olderPages[0].finalUrl, final);
+    assert.deepEqual(readJson(path.join(out, "sources", "changes.json")).unreachableRedirects, [{ url: older, finalUrl: final, host: "archive.example.test", cited: false }]);
+    assert.ok(manifest.limitations.some((line) => line.includes(`${older} redirects to ${final}`)));
+    assert.ok(result.stdout.split("\n").some((line) => line.startsWith("::warning::") && line.includes(older)), result.stdout);
+    assert.ok(fs.readFileSync(path.join(out, "sources", "changes.md"), "utf8").includes(`${older} redirects to ${final}`));
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("AC42: an older page that redirects off-host and fails still retains its final URL and is reported without losing the fetch error", async () => {
+  const workspace = pagedWorkspace([[NEWS, "News"]]);
+  try {
+    const older = `${NEWS}page/2/`;
+    const final = "https://archive.example.test/gone";
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === NEWS) return { status: 200, headers: { "content-type": "text/html" }, body: indexPage([["new", "12"]], older) };
+      if (entry.url === older) return Object.defineProperty(new Response("missing", { status: 404 }), "url", { value: final });
+      return { status: 404, body: "missing" };
+    });
+    const previous = writePrevious(workspace.out("previous"), [[NEWS, ["old"]]]);
+    const out = workspace.out("run");
+    const result = await invoke(run, pagedArgs(workspace, out, ["--previous", previous]), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    assert.deepEqual(manifest.watchUrls[0].olderPages, [{ url: older, state: "failed", status: 404, snapshot: null, entries: 0, error: "HTTP 404", finalUrl: final }]);
+    assert.ok(manifest.limitations.includes(`${older} (older page of ${NEWS}): HTTP 404`));
+    assert.deepEqual(readJson(path.join(out, "sources", "changes.json")).unreachableRedirects, [{ url: older, finalUrl: final, host: "archive.example.test", cited: false }]);
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("AC42: an older page redirected to an allowed subdomain retains its entries without a redirect limitation", async () => {
+  const workspace = pagedWorkspace([[NEWS, "News"]]);
+  try {
+    const older = `${NEWS}page/2/`;
+    const final = "https://www.news.example.test/changelog/page/2/";
+    const fetch = createFakeFetch((entry) => {
+      if (entry.url === NEWS) return { headers: { "content-type": "text/html" }, body: indexPage([["latest", "13"]], older) };
+      assert.equal(entry.url, older);
+      const body = indexPage([["from-older-page", "12"], ["old", "01"]]);
+      return Object.defineProperty(new Response(body, { headers: { "content-type": "text/html" } }), "url", { value: final });
+    });
+    const previous = writePrevious(workspace.out("previous"), [[NEWS, ["old"]]]);
+    const out = workspace.out("run");
+    const result = await invoke(run, pagedArgs(workspace, out, ["--previous", previous]), { fetch });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(fetch.requests.map(({ url }) => url), [NEWS, older]);
+    const manifest = readJson(path.join(out, "sources", "manifest.json"));
+    const [page] = manifest.watchUrls[0].olderPages;
+    assert.equal(page.finalUrl, final);
+    assert.equal(page.entries, 2);
+    assert.match(fs.readFileSync(path.join(out, page.snapshot), "utf8"), /from-older-page/);
+    assert.deepEqual(manifest.limitations, []);
+    const changes = readJson(path.join(out, "sources", "changes.json"));
+    assert.deepEqual(changes.newEntries.map(({ url }) => url), [`${NEWS}latest`, `${NEWS}from-older-page`]);
+    assert.deepEqual(changes.possibleGaps, []);
+    assert.deepEqual(changes.unreachableRedirects, []);
+    assert.doesNotMatch(result.stdout, /::warning::/);
+    assert.doesNotMatch(fs.readFileSync(path.join(out, "sources", "changes.md"), "utf8"), /^## Redirects/m);
   } finally {
     workspace.cleanup();
   }
