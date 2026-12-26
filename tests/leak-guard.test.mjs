@@ -1189,6 +1189,8 @@ test("allow: commits pin a waiver to those commits of the history: another commi
   const gone = "0".repeat(40);
   const deleted = await scan([title([added, removed]), line([added, removed, gone]), { ...line([gone]), rule: "secret-shape" }]);
   assert.deepEqual(deleted.stale, [], "a commit whose branch was deleted has nothing left to waive");
+  const mixed = await scan([title([added, removed]), line([added, removed]), { ...line([clean, gone]), rule: "secret-shape" }]);
+  assert.deepEqual(mixed.stale.map(({ index, unusedCommits }) => [index, unusedCommits]), [[2, [clean]]], "another clone may still have the other commit, so only this one is named");
   const config = configFiles(tempDir(t, "config"), denylist, { version: 1, entries: [title([added, removed]), line([added, removed, clean])] });
   const run = cli(["--history", "--root", repo, ...config]);
   assert.equal(run.code, 1);

@@ -375,18 +375,14 @@ function applyAllow(findings, entries, { honorLines }) {
  */
 function staleEntries(entries, usage, scope, hasCommit = () => true) {
   const stale = [];
+  const unused = (counts) => [...counts].filter(([, count]) => count === 0).map(([name]) => name);
   entries.forEach((entry, index) => {
     if (entry.scope !== scope) return;
-    if (entry.commits !== undefined && !entry.commits.some(hasCommit)) return;
-    if (usage[index].count === 0) {
-      stale.push({ entry, index });
-      return;
-    }
-    const unused = (counts) => [...counts].filter(([, count]) => count === 0).map(([name]) => name);
     const unusedLines = unused(usage[index].lines);
     const unusedCommits = unused(usage[index].commits).filter(hasCommit);
-    if (unusedLines.length > 0) stale.push({ entry, index, unusedLines });
-    if (unusedCommits.length > 0) stale.push({ entry, index, unusedCommits });
+    if (usage[index].count === 0 && unusedCommits.length === (entry.commits ?? []).length) stale.push({ entry, index });
+    else if (unusedLines.length > 0) stale.push({ entry, index, unusedLines });
+    else if (unusedCommits.length > 0) stale.push({ entry, index, unusedCommits });
   });
   return stale;
 }
