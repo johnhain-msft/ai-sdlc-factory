@@ -148,6 +148,7 @@ function resolvedEnv(env, inputs) {
       }
       if (expression === "steps.app_token.outputs.token") return TOKENS.gh;
       if (expression === "secrets.GITHUB_TOKEN") return TOKENS.issues;
+      if (expression === "needs.agent.outputs.output_types") return "create_pull_request";
       return assert.fail(`${name}: this test cannot resolve \${{ ${expression} }}`);
     });
   }

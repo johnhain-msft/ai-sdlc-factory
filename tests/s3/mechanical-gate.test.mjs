@@ -26,6 +26,7 @@ const IMPORT_COMMAND = edge.importCommands[0].replaceAll("<checkout>", '"$UPSTRE
 const IMPORT_CHECK = "Verify the import recorded the upstream revision";
 const ALLOWED_CHECK = "Verify changed paths are covered by the allowed files";
 const CLEAN_CHECK = "Verify the downstream worktree is clean";
+const DRY_RUN_STEP = "Prepare the checks of a dry run";
 const upstreamName = edge.upstreamRepo.split("/")[1];
 const downstreamName = edge.downstreamRepo.split("/")[1];
 const PREVIOUS = sha("previous");
@@ -46,13 +47,13 @@ const baseFiles = () => Object.fromEntries(Object.entries({ ...baseline, ...reci
 const recorded = () => Object.fromEntries(Object.entries(recipe.recordedProvenance).map(([file, content]) => [file, fill(content)]));
 
 /** A job: the downstream and the upstream checkouts exist and the pre-agent step has run on them. */
-function job({ npmRules = [] } = {}) {
+function job({ npmRules = [], dryRun = "" } = {}) {
   const sandbox = new BashSandbox();
   const bin = createStubBin({ npm: { rules: [...npmRules, { match: ".*", code: 0 }] }, npx: { rules: [{ match: ".*", code: 0 }] } });
   bin.shim("jq", fixture("..", "helpers", "jq-shim.mjs"));
   const base = sandbox.revision(downstreamName, baseFiles());
   const upstreamHead = sandbox.revision(`upstream/${upstreamName}`, { "README.md": "the upstream\n" });
-  const pre = sandbox.run(PRE_AGENT, { UPSTREAM_SHA: UPSTREAM, PREVIOUS_SHA: PREVIOUS });
+  const pre = sandbox.run(PRE_AGENT, { UPSTREAM_SHA: UPSTREAM, PREVIOUS_SHA: PREVIOUS, DRY_RUN: dryRun });
   assert.equal(pre.status, 0, pre.stderr);
   const afterPreAgent = fs.readFileSync(sandbox.envFile, "utf8");
   const j = {
@@ -62,6 +63,8 @@ function job({ npmRules = [] } = {}) {
     upstreamHead,
     files: baseFiles(),
     head: base,
+    /** The types of the agent's outputs, as gh-aw publishes them once the agent has ended. */
+    outputTypes: "noop",
     cleanup() {
       sandbox.cleanup();
       bin.cleanup();
@@ -110,6 +113,7 @@ function job({ npmRules = [] } = {}) {
           continue;
         }
         const env = { ...EMPTY, ...sandbox.environment(), PATH: bin.path(), ...HOST, ...(step.env ?? {}) };
+        if (env.AGENT_OUTPUT_TYPES === "${{ steps.collect_output.outputs.output_types }}") env.AGENT_OUTPUT_TYPES = j.outputTypes;
         const result = sandbox.run(step.run, env, step["working-directory"] ?? "");
         outcomes.push({ name: step.name, status: result.status, stderr: result.stderr, env: sandbox.environment() });
         if (result.status !== 0) break;
@@ -143,7 +147,7 @@ test("AC56 AC57 on a clean commit confined to public/docs the post-steps all exi
 
   // the first step appends the revisions; every step after it was handed the five variables of the pre-agent step and the two of the first step, and nothing else of the job
   const first = outcomes[0].env;
-  assert.deepEqual(Object.keys(first), ["BASE_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR", "AGENT_HEAD_SHA"]);
+  assert.deepEqual(Object.keys(first), ["BASE_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR", "DRY_RUN", "AGENT_HEAD_SHA"]);
   for (const outcome of outcomes.slice(1).filter((entry) => entry.env)) {
     for (const name of ["BASE_SHA", "AGENT_HEAD_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR"]) assert.notEqual(outcome.env[name], "", `${outcome.name}: ${name}`);
   }
@@ -166,8 +170,8 @@ test("AC56 AC57 on a clean commit confined to public/docs the post-steps all exi
   assert.deepEqual(calls.filter((call, index) => index !== 1).map((call) => call.bound.SITE_ORIGIN), new Array(6).fill(null));
   assert.equal(BUILD_AND_CHECKS.length, 7);
   const names = POST_STEPS.map((step) => step.name);
-  assert.deepEqual(names.slice(0, 5), ["Record the base and head revisions", "Upload the cascade revisions", CLEAN_CHECK, ALLOWED_CHECK, IMPORT_CHECK]);
-  assert.equal(names.indexOf(BUILD_AND_CHECKS[0]), 5, "the three verifications all come before the first build command");
+  assert.deepEqual(names.slice(0, 6), ["Record the base and head revisions", "Upload the cascade revisions", DRY_RUN_STEP, CLEAN_CHECK, ALLOWED_CHECK, IMPORT_CHECK]);
+  assert.equal(names.indexOf(BUILD_AND_CHECKS[0]), 6, "the three verifications all come before the first build command");
 
   // the upstream checkout is immutable: no step of the job touched it, and it is still at the revision that the job was pinned to
   assert.equal(j.sandbox.git(`upstream/${upstreamName}`, "status", "--porcelain"), "");
@@ -308,6 +312,80 @@ test("AC62 no commit and an import that recorded the revision already is a succe
   assert.equal(failed(outcomes), undefined, JSON.stringify(failed(outcomes)));
   const shas = JSON.parse(fs.readFileSync(path.join(j.sandbox.artifacts, "cascade-shas.json"), "utf8"));
   assert.equal(shas.baseSha, shas.headSha);
+}));
+
+// ---- a dry run: what the import left uncommitted is checked as the commit of a real run is --------------------------------------------------------------
+
+/** What the import of a dry run leaves: the files of a recipe entry in the worktree, uncommitted. */
+function leaveUncommitted(j, { set = {}, remove = [], recordsProvenance = true }) {
+  const files = { ...set, ...(recordsProvenance ? recorded() : {}) };
+  for (const [file, content] of Object.entries(files)) {
+    const target = j.sandbox.path(`${downstreamName}/${file}`);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, fill(content));
+  }
+  for (const file of remove) fs.rmSync(j.sandbox.path(`${downstreamName}/${file}`));
+}
+
+test("a dry run whose import stays uncommitted inside the allowed paths passes every post-step, new and deleted files included, and the build and check commands run on it", withJob({ dryRun: "true" }, (j) => {
+  // the name with an accent: git prints it quoted and escaped unless it is told not to, and the allowed files are compared with what it prints
+  leaveUncommitted(j, { set: { ...recipe.agentCommits["clean-import"].set, "public/docs/new.json": "{}\n", "public/docs/café.json": "{}\n" }, remove: ["public/docs/obsolete.json"] });
+  const outcomes = j.runPostSteps();
+  assert.equal(failed(outcomes), undefined, JSON.stringify(failed(outcomes)));
+  assert.equal(outcomes.length, POST_STEPS.length);
+  assert.deepEqual(j.buildCalls().map((call) => [call.tool, ...call.args]), INVOCATIONS);
+  assert.equal(j.sandbox.environment().AGENT_HEAD_SHA, j.base, "the agent committed nothing, and the later steps can still tell");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(j.sandbox.artifacts, "cascade-shas.json"), "utf8")), { baseSha: j.base, headSha: j.base });
+
+  // committed files whose directory git ignores, as committed build output often is: the commit of a real run takes their changes, so a dry run does too
+  j.reset();
+  fs.appendFileSync(j.sandbox.path(`${downstreamName}/.git/info/exclude`), "\npublic/docs/\n");
+  leaveUncommitted(j, { set: { "public/docs/index.json": '{"revision":2}\n' } });
+  const ignored = failed(j.runPostSteps());
+  assert.equal(ignored, undefined, JSON.stringify(ignored));
+}));
+
+test("a dry run still refuses an import that touches a path outside the allowed files, as the real run does: a changed, a new and a deleted file are each named", withJob({ dryRun: "true" }, (j) => {
+  for (const [label, change, named] of [
+    ["a changed file", { set: { "keep.txt": "changed\n" } }, " M keep.txt"],
+    ["a new file", { set: { "stray.txt": "left behind\n" } }, "?? stray.txt"],
+    ["a deleted file", { remove: ["keep.txt"] }, " D keep.txt"],
+  ]) {
+    j.reset();
+    leaveUncommitted(j, change);
+    const outcomes = j.runPostSteps();
+    assert.equal(failed(outcomes)?.name, CLEAN_CHECK, label);
+    assert.ok(failed(outcomes).stderr.includes(named), `${label}: ${failed(outcomes).stderr}`);
+    assert.equal(j.toolCalls().length, 0, label);
+  }
+}));
+
+test("a dry run fails when the agent left a commit, reported that it could not do the task, or ran an import that recorded nothing", withJob({ dryRun: "true" }, (j) => {
+  const head = j.commit("clean-import");
+  const committed = failed(j.runPostSteps());
+  assert.equal(committed?.name, DRY_RUN_STEP);
+  assert.ok(committed.stderr.includes(`dry_run is true but the agent committed ${j.base}..${head}`), committed.stderr);
+  j.reset();
+  leaveUncommitted(j, { set: recipe.agentCommits["clean-import"].set, recordsProvenance: false });
+  assert.equal(failed(j.runPostSteps())?.name, IMPORT_CHECK);
+  j.reset();
+  leaveUncommitted(j, recipe.agentCommits["clean-import"]);
+  j.outputTypes = "report_incomplete";
+  const incomplete = failed(j.runPostSteps());
+  assert.equal(incomplete?.name, DRY_RUN_STEP);
+  assert.match(incomplete.stderr, /the agent did not do the task: it reported report_incomplete/);
+}));
+
+test("dry_run false is no dry run: an uncommitted import fails the clean-tree check, and a dry_run that is none of the three values stops the job before the agent", withJob({ dryRun: "false" }, (j) => {
+  leaveUncommitted(j, recipe.agentCommits["clean-import"]);
+  assert.equal(failed(j.runPostSteps())?.name, CLEAN_CHECK);
+  for (const value of ["True", "yes", "true\nINJECTED=1"]) {
+    j.sandbox.writeEnv("");
+    const refused = j.sandbox.run(PRE_AGENT, { UPSTREAM_SHA: UPSTREAM, PREVIOUS_SHA: PREVIOUS, DRY_RUN: value });
+    assert.equal(refused.status, 2, JSON.stringify(value));
+    assert.match(refused.stderr, /dry_run must be empty, true or false/);
+    assert.equal(fs.readFileSync(j.sandbox.envFile, "utf8"), "", `nothing was exported for ${JSON.stringify(value)}`);
+  }
 }));
 
 // ---- AC46: what finalize_poll_state does with the artifact -----------------------------------------------------------------------------------------

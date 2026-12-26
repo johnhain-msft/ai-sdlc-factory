@@ -9,7 +9,7 @@ import { BashSandbox } from "../s1/helpers/bash-runtime.mjs";
 import { seedState, TOKENS } from "../s3/helpers/fixtures.mjs";
 import { BASE, ETAG, HEAD, PR_HEAD, TARGET, flagsFor, invoke, world } from "../s3/helpers/poll-state-world.mjs";
 import { factoryDirectory } from "./helpers/example-world.mjs";
-import { AI, DOWNSTREAM, customJobs, edgeOf, presetManifest } from "./helpers/workflows.mjs";
+import { AI, DOWNSTREAM, customJobs, edgeOf, lockOf, presetManifest } from "./helpers/workflows.mjs";
 
 const TOKEN_EXPRESSION = "${{ steps.app_token.outputs.token }}";
 const updateStepOf = (job) => job.steps.find((step) => String(step.run ?? "").includes("update-poll-state.mjs"));
@@ -55,7 +55,9 @@ test("AC51: finalize_poll_state checks out the package manifests, installs the f
       REPO_SLUG: spec.upstreamSlug,
       BRANCH_NAME: spec.branchName,
       PROVENANCE_FILE: edge.provenanceFile,
+      AGENT_OUTPUT_TYPES: "${{ needs.agent.outputs.output_types }}",
     });
+    assert.ok(lockOf(spec).jobs.agent.outputs.output_types, `${spec.id}: the compiled agent job publishes the types that the script reads`);
     assert.ok(update.run.startsWith(`node "$GITHUB_WORKSPACE/${FACTORY}/src/update-poll-state.mjs" --slug "$REPO_SLUG" --branch "$BRANCH_NAME" --provenance-file "$PROVENANCE_FILE" --base-sha "$BASE_SHA" --head-sha "$AGENT_HEAD_SHA" --target-sha "$UPSTREAM_SHA" --etag "$UPSTREAM_ETAG"`), spec.id);
     assert.equal(update.run.includes("--record-failure"), false, `${spec.id}: finalize_poll_state records no failure (AC54)`);
     assert.deepEqual(job.steps.filter((step) => String(step.if ?? "").includes("failure()")), [fallback], `${spec.id}: the zero-install fallback, which ends the job, is the only step guarded by failure() (SPEC-07 AC13)`);
@@ -74,6 +76,7 @@ function resolve(env, inputs) {
         if (expression.startsWith("inputs.")) return inputs[expression.slice("inputs.".length)];
         if (expression === "steps.app_token.outputs.token") return TOKENS.gh;
         if (expression === "secrets.GITHUB_TOKEN") return TOKENS.issues;
+        if (expression === "needs.agent.outputs.output_types") return "create_pull_request";
         throw new Error(`cannot resolve ${expression}`);
       }),
     ]),

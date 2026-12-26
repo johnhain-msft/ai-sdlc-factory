@@ -117,6 +117,44 @@ test("AC47 no-changes: head equals base records the target as a no-op, makes no 
   assert.equal(writes(w.stub).length, 1);
 });
 
+test("AC47 stopped-early-is-not-a-no-op: an agent that committed nothing and reported that it could not do the task is one failure of the target, and the revision is not recorded as seen", async (t) => {
+  for (const reported of ["report_incomplete", "report_missing_tool", "report_missing_data", "missing_tool", "noop,report_incomplete"]) {
+    const before = state({ lastNoopHeadSha: sha("older") });
+    const w = world({ start: before });
+    t.after(() => w.workspace.cleanup());
+    const result = await invoke(w, flagsFor(w.edgeValue, { "--head-sha": BASE }), { env: { AGENT_OUTPUT_TYPES: reported } });
+    assert.equal(result.code, 1, `${reported}: ${result.stderr}`);
+    assert.equal(result.stdout, "", `${reported}: no outcome is printed`);
+    const after = stateOf(w);
+    for (const cursor of ["etag", "lastObservedHeadSha", "lastMergedUpstreamSha", "lastNoopHeadSha", "openPrTargetSha", "openPrNumber"]) {
+      assert.deepEqual(after[cursor], before[cursor], `${reported}: ${cursor} is not advanced, so the router dispatches the revision again`);
+    }
+    assert.equal(after.failedTargetSha, TARGET, reported);
+    assert.equal(after.failedAttempts, 1, reported);
+    assert.equal(writes(w.stub).length, 1, `${reported}: one PATCH`);
+    assert.equal(w.stub.calls("GET", "/pulls").length, 0, `${reported}: there is no pull request to look for`);
+    assert.equal(w.stub.issues.length, 1, `${reported}: one issue is opened`);
+    assert.ok(w.stub.issues[0].body.includes("the agent committed nothing and reported"), w.stub.issues[0].body);
+    assert.ok(w.stub.issues[0].body.includes(reported.split(",").at(-1)), `${reported}: the issue names the report`);
+  }
+});
+
+test("AC47 the reports of the agent decide only what a run without a commit means: an explicit noop is still a no-op, and a verified pull request is still recorded", async (t) => {
+  for (const reported of [undefined, "", "noop"]) {
+    const w = world();
+    t.after(() => w.workspace.cleanup());
+    const result = await invoke(w, flagsFor(w.edgeValue, { "--head-sha": BASE }), { env: { AGENT_OUTPUT_TYPES: reported } });
+    assert.equal(result.code, 0, `${reported}: ${result.stderr}`);
+    assert.deepEqual(JSON.parse(result.stdout), { outcome: "noop-no-changes" });
+    assert.equal(stateOf(w).lastNoopHeadSha, TARGET);
+  }
+  const w = world();
+  t.after(() => w.workspace.cleanup());
+  const result = await invoke(w, flagsFor(w.edgeValue), { env: { AGENT_OUTPUT_TYPES: "create_pull_request,report_missing_tool" } });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(stateOf(w).openPrNumber, 7);
+});
+
 test("AC48 matching-open-pr-writes-open-pr-pointers: the pull request of the branch whose provenance records the target is recorded", async (t) => {
   const start = state({ inFlightRunId: 55, inFlightTargetSha: TARGET, failedTargetSha: TARGET, failedAttempts: 1 });
   const w = world({ start });

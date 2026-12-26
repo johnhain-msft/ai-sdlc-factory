@@ -122,8 +122,10 @@ test("AC62 the pull request is only reachable from a successful agent: detection
   assert.ok(lock.jobs.detection.needs.includes("agent"));
   assert.ok(lock.jobs.safe_outputs.needs.includes("detection"));
   assert.ok(lock.jobs.safe_outputs.needs.includes("agent"));
+  // a dry run publishes nothing, so safe_outputs also requires that this is none
+  const wanted = { detection: "needs.agent.result == 'success'", safe_outputs: "needs.agent.result == 'success' && inputs.dry_run != 'true'" };
   for (const name of ["detection", "safe_outputs"]) {
-    assert.equal(authored.jobs[name].if, "needs.agent.result == 'success'", `${name} (source)`);
+    assert.equal(authored.jobs[name].if, wanted[name], `${name} (source)`);
     const condition = String(lock.jobs[name].if);
     assert.ok(condition.includes("needs.agent.result == 'success'"), `${name}: ${condition}`);
     // the compiler wraps the condition in always() / !cancelled() so that the job is not skipped with a failed dependency; it is a conjunct, never an alternative
@@ -316,12 +318,13 @@ test("AC49 AC63 the command line of the failure step hands the real script --rec
 
 // ---- AC46 (the artifact), AC53, AC57, AC65: the agent job ----------------------------------------------------------------------------------------------
 
-test("AC46 AC56 post-steps record the revisions, upload cascade-shas.json as sdlc-cascade-shas-<run id> between the record and the clean-tree check", () => {
+test("AC46 AC56 post-steps record the revisions, upload cascade-shas.json as sdlc-cascade-shas-<run id> between the record and the clean-tree check, and prepare a dry run for that check", () => {
   const steps = authored["post-steps"];
   const record = steps.findIndex((step) => String(step.run ?? "").includes("cascade-shas.json"));
   const upload = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@v4"));
   const clean = steps.findIndex((step) => String(step.run ?? "").includes("status --porcelain"));
-  assert.ok(record === 0 && upload === 1 && clean === 2, `record ${record}, upload ${upload}, clean-tree check ${clean}`);
+  const dryRun = steps.findIndex((step) => step.name === "Prepare the checks of a dry run");
+  assert.ok(record === 0 && upload === 1 && dryRun === 2 && clean === 3, `record ${record}, upload ${upload}, dry run ${dryRun}, clean-tree check ${clean}`);
   assert.deepEqual(steps[upload].with, { name: "sdlc-cascade-shas-${{ github.run_id }}", path: "/tmp/gh-aw/cascade-shas.json", "if-no-files-found": "error" });
   assert.match(steps[record].run, /\{"baseSha":"\$BASE_SHA","headSha":"\$AGENT_HEAD_SHA"\}/);
 });
@@ -351,7 +354,13 @@ test("AC65 AC46 the dispatch inputs are the eight of C7, as strings, and the scr
   for (const [name, input] of Object.entries(inputs)) assert.equal(input.type, "string", name);
   assert.deepEqual(Object.keys(lock.on.workflow_dispatch.inputs).sort(), [...Object.keys(inputs), "aw_context"].sort(), "the compiler adds only its own aw_context");
   const prep = authored["pre-agent-steps"][0];
-  assert.deepEqual(prep.env, { UPSTREAM_SHA: "${{ inputs.upstream_sha }}", PREVIOUS_SHA: "${{ inputs.previous_sha }}" });
+  assert.deepEqual(prep.env, { UPSTREAM_SHA: "${{ inputs.upstream_sha }}", PREVIOUS_SHA: "${{ inputs.previous_sha }}", DRY_RUN: "${{ inputs.dry_run }}" });
+});
+
+test("a dry run is told to stop after the import: the prompt names the variable, forbids the commit and the pull request, and asks for a noop instead", () => {
+  const rule = prompt.split("\n").find((line) => line.startsWith("When `$DRY_RUN` is `true`"));
+  assert.ok(rule, prompt);
+  for (const part of ["do only the first action", "do not commit", "do not call `create_pull_request`", "`noop`"]) assert.ok(rule.includes(part), `${part}: ${rule}`);
 });
 
 // ---- AC54, AC55: the pre-agent step and the import command, run for real ---------------------------------------------------------------------------------
@@ -363,7 +372,7 @@ function fixtureCheckouts(sandbox) {
 }
 const preAgent = authored["pre-agent-steps"][0].run;
 
-test("AC54 the pre-agent step records the base revision to base-sha.txt and appends BASE_SHA, UPSTREAM_SHA, PREVIOUS_SHA, BRANCH_NAME and UPSTREAM_DIR to GITHUB_ENV, and changes nothing downstream", (t) => {
+test("AC54 the pre-agent step records the base revision to base-sha.txt and appends BASE_SHA, UPSTREAM_SHA, PREVIOUS_SHA, BRANCH_NAME, UPSTREAM_DIR and DRY_RUN to GITHUB_ENV, and changes nothing downstream", (t) => {
   const sandbox = new BashSandbox();
   t.after(() => sandbox.cleanup());
   const { downstream, upstream } = fixtureCheckouts(sandbox);
@@ -371,7 +380,8 @@ test("AC54 the pre-agent step records the base revision to base-sha.txt and appe
   assert.equal(result.status, 0, result.stderr);
   assert.equal(sandbox.readArtifact("base-sha.txt").trim(), downstream);
   const appended = sandbox.environment();
-  assert.deepEqual(Object.keys(appended), ["BASE_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR"]);
+  assert.deepEqual(Object.keys(appended), ["BASE_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR", "DRY_RUN"]);
+  assert.equal(appended.DRY_RUN, "", "a dispatch without dry_run is no dry run");
   assert.equal(appended.BASE_SHA, downstream);
   assert.equal(appended.UPSTREAM_SHA, hex("upstream"));
   assert.equal(appended.PREVIOUS_SHA, hex("previous"));

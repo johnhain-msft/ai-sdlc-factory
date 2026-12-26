@@ -82,8 +82,8 @@ test("AC50: the verificationGate commands are the ones the rendered post-steps r
       assert.deepEqual(ai.verificationGate.slice(3), commands, "the acknowledgement follows the first AI edge");
       const post = parseWorkflow(rendered.files.get(`${W}/${id}.md`)).frontmatter["post-steps"];
       assert.ok(post[0].run.includes(ai.verificationGate[0]) && post[0].run.includes(ai.verificationGate[1]));
-      assert.equal(post[2].run, ai.verificationGate[2].replace("<workflow-id>", id));
-      const gates = post.slice(3).filter((step) => !step.run.trimStart().startsWith("#")).map((step) => (commands.includes(step.name) ? step.name : step.run));
+      assert.equal(post[3].run, ai.verificationGate[2].replace("<workflow-id>", id));
+      const gates = post.slice(4).filter((step) => !step.run.trimStart().startsWith("#")).map((step) => (commands.includes(step.name) ? step.name : step.run));
       assert.deepEqual(gates, ai.verificationGate.slice(3));
     } finally {
       workspace.cleanup();
@@ -111,7 +111,7 @@ test("AC50: post-run checks (entries that open with #) stay out of verificationG
     assert.deepEqual(ai.verificationGate.slice(3), gates);
     assert.equal(ai.verificationGate.length, 3 + gates.length);
     assert.equal(ai.verificationGate.some(isPostRunCheck), false);
-    const post = parseWorkflow(renderFleet(request, { cwd: workspace.dir }).files.get(`${W}/cascade-ai-lab-to-hub.md`)).frontmatter["post-steps"].slice(3);
+    const post = parseWorkflow(renderFleet(request, { cwd: workspace.dir }).files.get(`${W}/cascade-ai-lab-to-hub.md`)).frontmatter["post-steps"].slice(4);
     assert.equal(post.length, edgeOf(reordered, "lab-to-hub").verifyCommands.length, "post-run checks are rendered with the gate commands");
     assert.ok(post[0].run.includes("# post-run check: a dry run must not leave a commit"), "a post-run check keeps its manifest position");
   } finally {

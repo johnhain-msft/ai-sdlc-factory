@@ -20,6 +20,7 @@ import { cascadeFallbackStep, driftFallbackStep } from "./lib/failure-fallback.m
 import { driftNetworkHosts, effectiveOtlpEndpoint, otlpHost } from "./lib/drift-hosts.mjs";
 import { otlpEndpointProblem } from "./lib/otlp-endpoint.mjs";
 import { STRATEGY_SCANNERS } from "./lib/upkeep-strategies.mjs";
+import { COULD_NOT_DO_IT } from "./routing/agent-reports.mjs";
 
 // ---------------------------------------------------------------------------------------
 // Constants
@@ -1410,18 +1411,21 @@ function isPostRunCheck(command) {
  * gate would still reach the pull request. The compiler joins `jobs.<built-in>.if` to its own condition with
  * `&&`, so this guard can only narrow when the two jobs run (SPEC-01 AC29).
  *
- * A dry run of a drift workflow (SPEC-02 AC8) must create no branch, pull request, issue or label, so every built-in
- * job that holds a write permission is guarded on `inputs.dry_run` as well: `safe_outputs` (it publishes) and
- * `conclusion` (it opens the failure, missing-tool and incomplete-run issues). The `activation` job cannot be
- * guarded, because the agent needs it, and it writes only the compiler's own blocked-version notification.
+ * A dry run of a drift workflow (SPEC-02 AC8) or of a cascade must create no branch, pull request, issue or label, so
+ * every built-in job that holds a write permission is guarded on `inputs.dry_run` as well: `safe_outputs` (it publishes)
+ * and `conclusion` (it opens the failure, missing-tool and incomplete-run issues). The prompt forbids the pull request in
+ * a dry run too, but an agent that ignores it must not be able to publish one, least of all a cascade's, which the
+ * skipped finalize_poll_state would leave unrecorded. The `activation` job cannot be guarded, because the agent needs it,
+ * and it writes only the compiler's own blocked-version notification.
  */
 const AGENT_SUCCESS_GUARD = "needs.agent.result == 'success'";
+/** The dry_run of a drift workflow is a boolean, that of a cascade the string "", "true" or "false". */
 const DRIFT_DRY_RUN_GUARD = "inputs.dry_run != true";
-const DRIFT_SAFE_OUTPUTS_GUARD = `${AGENT_SUCCESS_GUARD} && ${DRIFT_DRY_RUN_GUARD}`;
-const agentSuccessGuards = ({ drift = false } = {}) => ({
+const CASCADE_DRY_RUN_GUARD = "inputs.dry_run != 'true'";
+const agentSuccessGuards = (dryRunGuard = null) => ({
   detection: { if: AGENT_SUCCESS_GUARD },
-  safe_outputs: { if: drift ? DRIFT_SAFE_OUTPUTS_GUARD : AGENT_SUCCESS_GUARD },
-  ...(drift ? { conclusion: { if: DRIFT_DRY_RUN_GUARD } } : {}),
+  safe_outputs: { if: dryRunGuard === null ? AGENT_SUCCESS_GUARD : `${AGENT_SUCCESS_GUARD} && ${dryRunGuard}` },
+  ...(dryRunGuard === null ? {} : { conclusion: { if: dryRunGuard } }),
 });
 
 // ---------------------------------------------------------------------------------------
@@ -1937,7 +1941,7 @@ function renderDrift(ctx, project) {
     },
     engine: agentEngine(ctx, hosts, audit.model),
     tools: { "web-fetch": {}, bash: driftBash(ctx, audit), edit: {} },
-    jobs: { ...agentSuccessGuards({ drift: true }), escalate_failure: driftEscalation(ctx, project, workflowId), implement_report: implementReportJob(project) },
+    jobs: { ...agentSuccessGuards(DRIFT_DRY_RUN_GUARD), escalate_failure: driftEscalation(ctx, project, workflowId), implement_report: implementReportJob(project) },
   };
   return { id: workflowId, kind: "drift", project, frontmatter, text: serializeWorkflow(frontmatter, driftBody(ctx, project)) };
 }
@@ -2122,7 +2126,7 @@ function renderImplement(ctx, project, drift) {
     },
     engine: source.engine,
     tools: source.tools,
-    jobs: { ...agentSuccessGuards({ drift: true }), escalate_failure: driftEscalation(ctx, project, workflowId) },
+    jobs: { ...agentSuccessGuards(DRIFT_DRY_RUN_GUARD), escalate_failure: driftEscalation(ctx, project, workflowId) },
   };
   return { id: workflowId, kind: "implement", project, text: serializeWorkflow(frontmatter, implementBody(ctx, project)) };
 }
@@ -2193,16 +2197,18 @@ function mechanicalPreAgentSteps(edge) {
   return [
     {
       name: "Validate revisions and record the base revision",
-      env: { UPSTREAM_SHA: expr("inputs.upstream_sha"), PREVIOUS_SHA: expr("inputs.previous_sha") },
+      env: { UPSTREAM_SHA: expr("inputs.upstream_sha"), PREVIOUS_SHA: expr("inputs.previous_sha"), DRY_RUN: expr("inputs.dry_run") },
       run: [
         "set -euo pipefail",
         "hex40='^[0-9a-f]{40}$'",
         'if ! [[ "$UPSTREAM_SHA" =~ $hex40 ]]; then echo "upstream_sha must be 40 lowercase hexadecimal characters" >&2; exit 2; fi',
         'if ! [[ "$PREVIOUS_SHA" =~ $hex40 ]]; then echo "previous_sha must be 40 lowercase hexadecimal characters" >&2; exit 2; fi',
+        'case "${DRY_RUN:-}" in ""|true|false) ;; *) echo "dry_run must be empty, true or false" >&2; exit 2 ;; esac',
         `BASE_SHA="$(git -C "$GITHUB_WORKSPACE/${down}" rev-parse HEAD)"`,
         "mkdir -p /tmp/gh-aw",
         'echo "$BASE_SHA" > /tmp/gh-aw/base-sha.txt',
         envAppendLine(edge),
+        'echo "DRY_RUN=${DRY_RUN:-}" >> "$GITHUB_ENV"',
       ].join("\n"),
     },
   ];
@@ -2251,52 +2257,100 @@ function allowedFileEre(glob) {
   return source;
 }
 
-function allowedPathsStep(edge) {
-  const down = downstreamName(edge);
+/** The check that every path the commit changed is one of the allowed files; the script ends with its result. */
+function allowedPathsLines(edge) {
   const allowed = `^(${edge.allowedFiles.map(allowedFileEre).join("|")})$`;
-  return {
-    name: "Verify changed paths are covered by the allowed files",
-    run: [
-      "set -euo pipefail",
-      // --no-renames: with rename detection (git's default) a file moved from outside the allowed files into them is listed by its destination only,
-      // and the deletion of its source would go unseen
-      `changed="$(git -C "$GITHUB_WORKSPACE/${down}" diff --name-only --no-renames "$BASE_SHA" HEAD)"`,
-      `allowed=${shArg(allowed)}`,
-      "bad=0",
-      "while IFS= read -r file; do",
-      '  [ -n "$file" ] || continue',
-      '  [[ "$file" =~ $allowed ]] || { echo "path outside the allowed files: $file" >&2; bad=1; }',
-      'done <<< "$changed"',
-      'exit "$bad"',
-    ].join("\n"),
-  };
+  return [
+    // --no-renames: with rename detection (git's default) a file moved from outside the allowed files into them is listed by its destination only,
+    // and the deletion of its source would go unseen. core.quotePath=false: git would print a name with an accent quoted and escaped, which no pattern matches
+    `changed="$(git -C "$GITHUB_WORKSPACE/${downstreamName(edge)}" -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)"`,
+    `allowed=${shArg(allowed)}`,
+    "bad=0",
+    "while IFS= read -r file; do",
+    '  [ -n "$file" ] || continue',
+    '  [[ "$file" =~ $allowed ]] || { echo "path outside the allowed files: $file" >&2; bad=1; }',
+    'done <<< "$changed"',
+    'exit "$bad"',
+  ];
 }
+
+const allowedPathsStep = (edge) => ({
+  name: "Verify changed paths are covered by the allowed files",
+  run: ["set -euo pipefail", ...allowedPathsLines(edge)].join("\n"),
+});
+
+/**
+ * The check that the edge's provenance file, at its JSON pointer, names upstream_sha. The file and the pointer are data of the edge and reach the script through the
+ * environment of the step (provenanceEnv), never through its text.
+ */
+function recordedRevisionLines(edge) {
+  const work = edge.mode === "mechanical" ? "import" : "adaptation";
+  return [
+    "node --input-type=module -e '",
+    'import { readFileSync } from "node:fs";',
+    `const file = process.env.GITHUB_WORKSPACE + "/${downstreamName(edge)}/" + process.env.PROVENANCE_FILE;`,
+    "let value;",
+    'try { value = JSON.parse(readFileSync(file, "utf8")); }',
+    `catch { console.error("the ${work} left no readable " + process.env.PROVENANCE_FILE); process.exit(1); }`,
+    'for (const key of process.env.PROVENANCE_POINTER.split("/").slice(1).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))) value = value?.[key];',
+    "if (value !== process.env.UPSTREAM_SHA) {",
+    `  console.error("the ${work} did not record " + process.env.UPSTREAM_SHA + " in " + process.env.PROVENANCE_FILE + " (it records " + JSON.stringify(value) + ")");`,
+    "  process.exit(1);",
+    "}",
+    "'",
+  ];
+}
+
+const provenanceEnv = (edge) => ({ PROVENANCE_FILE: edge.provenanceFile, PROVENANCE_POINTER: edge.provenanceJsonPointer });
 
 /**
  * The importer is a black box that throws before its first write when it cannot import (SPEC-03 AC62, AC64), so a failed import leaves a clean worktree and no
  * commit, which the two checks before this one accept. What a successful import always does is record the revision of the upstream checkout that it read, and the
- * checkout is pinned to upstream_sha: the edge's provenance file, at its JSON pointer, has to name upstream_sha. The file and the pointer are data of the edge and
- * reach the script through the environment of the step, never through its text.
+ * checkout is pinned to upstream_sha.
  */
-function importRecordedStep(edge) {
-  const down = downstreamName(edge);
+const importRecordedStep = (edge) => ({
+  name: "Verify the import recorded the upstream revision",
+  env: provenanceEnv(edge),
+  run: ["set -euo pipefail", ...recordedRevisionLines(edge)].join("\n"),
+});
+
+/**
+ * A dry run leaves the agent's changes uncommitted and skips every job after the agent's, so the agent job alone has to say whether the real run would have passed.
+ * This step fails it when the agent reported that it could not do the task, or committed anyway. Then it commits what changed under the allowed paths, as the agent of
+ * a real run does, in a checkout that nothing publishes: the steps after it need no case for a dry run, and what was not rebuilt or lies outside those paths fails
+ * the same clean-tree check. For an AI adaptation it also checks what only the skipped jobs check: the allowed files and the recorded revision. AGENT_HEAD_SHA keeps
+ * naming the agent's own head.
+ */
+function dryRunStep(edge) {
+  const ai = edge.mode === "ai-adaptation";
+  const paths = allowedGitPaths(edge.allowedFiles).map(shArg).join(" ");
   return {
-    name: "Verify the import recorded the upstream revision",
-    env: { PROVENANCE_FILE: edge.provenanceFile, PROVENANCE_POINTER: edge.provenanceJsonPointer },
+    name: "Prepare the checks of a dry run",
+    // the output of gh-aw's own step that the compiled agent job publishes as its output_types; a post-step may not read the file behind it
+    env: { AGENT_OUTPUT_TYPES: expr("steps.collect_output.outputs.output_types"), ...(ai ? provenanceEnv(edge) : {}) },
     run: [
       "set -euo pipefail",
-      "node --input-type=module -e '",
-      'import { readFileSync } from "node:fs";',
-      `const file = process.env.GITHUB_WORKSPACE + "/${down}/" + process.env.PROVENANCE_FILE;`,
-      "let value;",
-      'try { value = JSON.parse(readFileSync(file, "utf8")); }',
-      'catch { console.error("the import left no readable " + process.env.PROVENANCE_FILE); process.exit(1); }',
-      'for (const key of process.env.PROVENANCE_POINTER.split("/").slice(1).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))) value = value?.[key];',
-      "if (value !== process.env.UPSTREAM_SHA) {",
-      '  console.error("the import did not record " + process.env.UPSTREAM_SHA + " in " + process.env.PROVENANCE_FILE + " (it records " + JSON.stringify(value) + ")");',
-      "  process.exit(1);",
-      "}",
-      "'",
+      'if [ "${DRY_RUN:-}" != "true" ]; then exit 0; fi',
+      `could_not='(^|,)(${COULD_NOT_DO_IT.join("|")})(,|$)'`,
+      'if [ -z "$AGENT_OUTPUT_TYPES" ] || [[ "$AGENT_OUTPUT_TYPES" =~ $could_not ]]; then',
+      '  echo "the agent did not do the task: it reported ${AGENT_OUTPUT_TYPES:-nothing}, and its log says why" >&2',
+      "  exit 1",
+      "fi",
+      'if [ "$AGENT_HEAD_SHA" != "$BASE_SHA" ]; then',
+      '  echo "dry_run is true but the agent committed $BASE_SHA..$AGENT_HEAD_SHA" >&2',
+      "  exit 1",
+      "fi",
+      `cd "$GITHUB_WORKSPACE/${downstreamName(edge)}"`,
+      "git reset --quiet",
+      'changes="$(mktemp)"',
+      // staging refuses an allowed path that does not exist, so the changed files are listed first and staged by name; --force because the list leaves out
+      // what git ignores, unless it is tracked, and a tracked file in an ignored directory is refused without it
+      `git diff --name-only --no-renames -z HEAD -- ${paths} > "$changes"`,
+      `git ls-files -z --others --exclude-standard -- ${paths} >> "$changes"`,
+      'if [ ! -s "$changes" ]; then exit 0; fi',
+      gitCommand("--literal-pathspecs", "add", '--all --force --pathspec-from-file="$changes" --pathspec-file-nul'),
+      gitCommand('-c user.name="dry run" -c user.email=dry-run@example.invalid', "commit", '--quiet --no-verify -m "What a dry run changed, committed for its checks only"'),
+      ...(ai ? [...recordedRevisionLines(edge), ...allowedPathsLines(edge)] : []),
     ].join("\n"),
   };
 }
@@ -2431,7 +2485,12 @@ function pollStateEnv(ctx, edge, kind) {
   if (edge.mode === "ai-adaptation") {
     env.REPO_SLUG = edge.upstreamSlug;
     env.BRANCH_NAME = edge.branchName;
-    if (kind === "finalize") env.PROVENANCE_FILE = edge.provenanceFile;
+    if (kind === "finalize") {
+      env.PROVENANCE_FILE = edge.provenanceFile;
+      // what tells an agent that had nothing to adapt from one that could not do the task: neither leaves a commit. A mechanical edge needs no such
+      // word, because its post-steps already require that the import recorded the revision.
+      env.AGENT_OUTPUT_TYPES = expr("needs.agent.outputs.output_types");
+    }
   }
   return { ...env, ...manifestEnv(ctx) };
 }
@@ -2590,7 +2649,11 @@ function mechanicalBody(ctx, edge) {
   lines.push(`3. Call \`create_pull_request\` with exactly the branch \`${edge.branchName}\`.`);
   lines.push("");
   lines.push(
-    "The variables `UPSTREAM_DIR`, `UPSTREAM_SHA`, `PREVIOUS_SHA`, `BASE_SHA` and `BRANCH_NAME` are exported for you. The verification commands run after you finish. Do not edit the upstream checkout, and do not publish branches yourself: the pull request is created only by the safe output.",
+    "When `$DRY_RUN` is `true`, do only the first action and leave what the import changed in the worktree, where it is checked after you finish: do not commit, do not call `create_pull_request`, and call `noop` instead, with one line on what the import changed.",
+  );
+  lines.push("");
+  lines.push(
+    "The variables `UPSTREAM_DIR`, `UPSTREAM_SHA`, `PREVIOUS_SHA`, `BASE_SHA`, `BRANCH_NAME` and `DRY_RUN` are exported for you. The verification commands run after you finish. Do not edit the upstream checkout, and do not publish branches yourself: the pull request is created only by the safe output.",
   );
   const pack = memoryPackPathOf(edge.memoryPack);
   if (pack !== null) {
@@ -2758,8 +2821,12 @@ function aiBody(ctx, edge) {
   lines.push("");
   lines.push("## Rules");
   lines.push("");
-  lines.push("- When no adaptation is required, leave the worktree clean and make no commit, so the run ends without a pull request.");
-  lines.push(`- When the dispatch input \`dry_run\` is \`true\`, do not run ${"`" + gitCommand("commit") + "`"} and do not call \`create_pull_request\`.`);
+  lines.push(
+    "- When no adaptation is required, leave the worktree clean, make no commit and call the `noop` tool with the reason, so the run ends without a pull request and the revision counts as handled. When something keeps you from doing the task (a command that fails, a tool or a file that is missing), do not call `noop`: report it, so that the run fails and the revision is tried again.",
+  );
+  lines.push(
+    `- When the dispatch input \`dry_run\` is \`true\`, do not run ${"`" + gitCommand("commit") + "`"} and do not call \`create_pull_request\`. Leave your edits in the worktree, where they are checked after you finish, and call \`noop\` instead, with one line on what the pull request would have held.`,
+  );
   lines.push("- Do not edit anything under `upstream/`. The pull request is created only through the safe output; do not publish branches yourself.");
   lines.push("- The shell of this workflow refuses a redirection or a heredoc; write files with the edit tool.");
   return lines.join("\n");
@@ -2815,6 +2882,7 @@ function renderCascade(ctx, edge) {
     frontmatter["post-steps"] = [
       shaHandOffStep(edge),
       uploadShasStep(),
+      dryRunStep(edge),
       { name: "Verify the downstream worktree is clean", run: cleanTreeScript(`git -C "$GITHUB_WORKSPACE/${down}" status --porcelain`) },
       allowedPathsStep(edge),
       importRecordedStep(edge),
@@ -2827,6 +2895,7 @@ function renderCascade(ctx, edge) {
     frontmatter["post-steps"] = [
       shaHandOffStep(edge),
       uploadShasStep(),
+      dryRunStep(edge),
       { name: helperCommand(ctx, edge, workflowId), ...manifestEnvKey(ctx), run: helperCommand(ctx, edge, workflowId) },
       ...commandSteps(ctx, edge.verifyCommands, down),
     ];
@@ -2839,7 +2908,7 @@ function renderCascade(ctx, edge) {
   };
   const bash = bashTool(ctx, [...(mechanical ? MECHANICAL_BASH : AI_CASCADE_BASH), ...importWords, ...(edge.agentSandbox?.bashCommands ?? [])]);
   frontmatter.tools = mechanical ? { bash } : { bash, edit: {} };
-  frontmatter.jobs = { ...agentSuccessGuards(), ...cascadeJobs(ctx, edge) };
+  frontmatter.jobs = { ...agentSuccessGuards(CASCADE_DRY_RUN_GUARD), ...cascadeJobs(ctx, edge) };
   return {
     id: workflowId,
     kind: mechanical ? "mechanical" : "ai",

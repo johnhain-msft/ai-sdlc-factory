@@ -116,13 +116,15 @@ test("AC29: the condition evaluator follows the Actions expression semantics tha
   assert.equal(holds("contains(needs.agent.outputs.output_types, 'create_pull_request')", { context: { needs: { agent: { outputs: { output_types: "noop,create_pull_request" } } } } }), true);
 });
 
-const DRIFT_SAFE_OUTPUTS_GUARD = `${AGENT_SUCCESS_GUARD} && inputs.dry_run != true`;
-const DRIFT_CONCLUSION_GUARD = "inputs.dry_run != true";
 /** A workflow of the drift automation: a drift workflow or the implementation workflow of its reports (SPEC-02 AC45), both with a boolean dry_run. */
 const isDrift = (name) => /^(?:drift|implement)-/.test(name.split("/").pop());
-const expectedSafeOutputsGuard = (name) => (isDrift(name) ? DRIFT_SAFE_OUTPUTS_GUARD : AGENT_SUCCESS_GUARD);
+/** A cascade workflow, whose dry_run is the string "", "true" or "false". */
+const isCascade = (name) => /^cascade-(?:mechanical|ai)-/.test(name.split("/").pop());
+/** The condition that keeps a dry run out of a job that writes; null for a workflow that has no dry run. */
+const dryRunGuardOf = (name) => (isDrift(name) ? "inputs.dry_run != true" : isCascade(name) ? "inputs.dry_run != 'true'" : null);
+const expectedSafeOutputsGuard = (name) => (dryRunGuardOf(name) === null ? AGENT_SUCCESS_GUARD : `${AGENT_SUCCESS_GUARD} && ${dryRunGuardOf(name)}`);
 
-test("AC29: detection and safe_outputs are rendered as the agent-success guard alone (with dry_run on drift safe_outputs): nothing widens when they run", () => {
+test("AC29: detection and safe_outputs are rendered as the agent-success guard alone (with dry_run on the safe_outputs of a workflow that has a dry run): nothing widens when they run", () => {
   for (const id of ids) {
     const { jobs } = readWorkflow(`${id}.md`).frontmatter;
     assert.deepEqual(jobs.detection, { if: AGENT_SUCCESS_GUARD }, `${id}.detection`);
@@ -133,33 +135,35 @@ test("AC29: detection and safe_outputs are rendered as the agent-success guard a
   }
 });
 
-test("AC29: the conclusion job is rendered as a dry-run guard in a drift workflow and left to the compiler in every other workflow", () => {
+test("AC29: the conclusion job is rendered as a dry-run guard in a workflow that has a dry run and left to the compiler in every other workflow", () => {
   for (const id of ids) {
     const { jobs } = readWorkflow(`${id}.md`).frontmatter;
-    if (isDrift(id)) assert.deepEqual(jobs.conclusion, { if: DRIFT_CONCLUSION_GUARD }, `${id}.conclusion`);
+    if (dryRunGuardOf(id) !== null) assert.deepEqual(jobs.conclusion, { if: dryRunGuardOf(id) }, `${id}.conclusion`);
     else assert.equal("conclusion" in jobs, false, `${id} has no conclusion section`);
   }
   for (const [name, text] of renderFleet(request, { cwd: PRESET_ROOT }).files) {
-    if (name.endsWith(".md") && isDrift(name)) assert.ok(text.includes(`  conclusion:\n    if: ${DRIFT_CONCLUSION_GUARD}\n`), name);
+    if (name.endsWith(".md") && dryRunGuardOf(name) !== null) assert.ok(text.includes(`  conclusion:\n    if: ${dryRunGuardOf(name)}\n`), name);
   }
 });
 
-test("AC29: in every committed drift lock the conclusion job also requires inputs.dry_run != true, and keeps the compiler's own condition", () => {
-  for (const id of ids.filter(isDrift)) {
+test("AC29: in every committed lock with a dry run the conclusion job also requires that this is none, and keeps the compiler's own condition", () => {
+  for (const id of ids.filter((name) => dryRunGuardOf(name) !== null)) {
     const { conclusion } = lockOf(id).jobs;
     assert.ok(conclusion, `${id} has a conclusion job`);
     const condition = conditionOf(conclusion);
-    assert.ok(condition.endsWith(" && (inputs.dry_run != true)"), `${id}: if ${condition}`);
+    assert.ok(condition.endsWith(` && (${dryRunGuardOf(id)})`), `${id}: if ${condition}`);
     assert.ok(condition.includes("needs.agent.result != 'skipped'"), `${id}: the compiler's condition is still there, the guard only narrows it`);
   }
 });
 
-test("AC8: a dry run of a drift workflow reaches neither safe_outputs, conclusion nor escalate_failure, whatever the agent job ended with", () => {
-  for (const id of ids.filter(isDrift)) {
+test("AC8: a dry run reaches no job that writes (safe_outputs, conclusion, escalate_failure, finalize_poll_state), whatever the agent job ended with", () => {
+  const guarded = ids.filter((name) => dryRunGuardOf(name) !== null);
+  assert.ok(guarded.some((id) => id.startsWith("cascade-mechanical-")) && guarded.some((id) => id.startsWith("cascade-ai-")) && guarded.some(isDrift), "both kinds of cascade and the drift workflows have a dry run");
+  for (const id of guarded) {
     const lock = lockOf(id);
     for (const agent of ["success", "failure", "cancelled"]) {
       const run = simulateGates(id, lock, { agent, dryRun: true });
-      for (const name of ["safe_outputs", "conclusion", "escalate_failure"]) assert.equal(run.ran.includes(name), false, `${id}: ${name} in a dry run after an agent that ended ${agent}`);
+      for (const name of ["safe_outputs", "conclusion", "escalate_failure", "finalize_poll_state"]) assert.equal(run.ran.includes(name), false, `${id}: ${name} in a dry run after an agent that ended ${agent}`);
     }
     assert.ok(simulateGates(id, lock, { agent: "failure", dryRun: true }).ran.includes("agent"), `${id}: the dry run itself still runs the agent`);
     assert.ok(simulateGates(id, lock, { agent: "failure" }).ran.includes("conclusion"), `${id}: outside a dry run the failure is still reported`);
@@ -211,7 +215,7 @@ test("AC29: the guard is rendered for any manifest, not only for the preset: eve
       const { jobs } = parseWorkflow(text).frontmatter;
       assert.deepEqual(jobs.detection, { if: AGENT_SUCCESS_GUARD }, `${name}.detection`);
       assert.deepEqual(jobs.safe_outputs, { if: expectedSafeOutputsGuard(name) }, `${name}.safe_outputs`);
-      if (isDrift(name)) assert.deepEqual(jobs.conclusion, { if: DRIFT_CONCLUSION_GUARD }, `${name}.conclusion`);
+      if (dryRunGuardOf(name) !== null) assert.deepEqual(jobs.conclusion, { if: dryRunGuardOf(name) }, `${name}.conclusion`);
       else assert.equal("conclusion" in jobs, false, `${name} has no conclusion section`);
     }
   } finally {

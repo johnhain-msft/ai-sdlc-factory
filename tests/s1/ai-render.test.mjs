@@ -176,17 +176,18 @@ test("AC53: the first post-step reads the base, records the head, writes cascade
   }
 });
 
-test("AC53: then the artifact upload, the helper with the workflow's own id and $BASE_SHA, then the edge's verifyCommands in order", () => {
+test("AC53: then the artifact upload, the preparation of a dry run, the helper with the workflow's own id and $BASE_SHA, then the edge's verifyCommands in order", () => {
   for (const identity of IDENTITIES) {
     const edge = edgeOf(preset, identity.edgeId);
     const steps = workflowOf(identity).frontmatter["post-steps"];
     assert.equal(steps[1].uses, "actions/upload-artifact@v4");
     assert.equal(steps[1].with.name, "sdlc-cascade-shas-${{ github.run_id }}");
+    assert.equal(steps[2].name, "Prepare the checks of a dry run");
     assert.equal(
-      steps[2].run,
+      steps[3].run,
       `node --frozen-intrinsics "${FACTORY_PATH}/src/verify-immutable-gates.mjs" --downstream "$GITHUB_WORKSPACE/${identity.downstream}" --base "$BASE_SHA" --workflow cascade-ai-${identity.edgeId}`,
     );
-    const after = steps.slice(3);
+    const after = steps.slice(4);
     assert.equal(after.length, edge.verifyCommands.length, identity.edgeId);
     edge.verifyCommands.forEach((command, index) => {
       const step = after[index];
@@ -218,7 +219,7 @@ test("AC53: verifyCommands are rendered verbatim and in manifest order wherever 
   try {
     const result = renderFleet(request, { cwd: workspace.dir });
     assert.ok(result.ok, JSON.stringify(result.result));
-    const steps = parseWorkflow(result.files.get(`${W}/cascade-ai-course-to-hub.md`)).frontmatter["post-steps"].slice(3);
+    const steps = parseWorkflow(result.files.get(`${W}/cascade-ai-course-to-hub.md`)).frontmatter["post-steps"].slice(4);
     assert.equal(steps.length, edge.verifyCommands.length);
     edge.verifyCommands.forEach((command, index) => {
       const step = steps[index];
@@ -244,7 +245,7 @@ test("AC53: the helper carries the downstream checkout path when the downstream 
     const result = renderFleet(request, { cwd: workspace.dir });
     assert.ok(result.ok, JSON.stringify(result.result));
     const { frontmatter } = parseWorkflow(result.files.get(`${W}/cascade-ai-lab-to-hub.md`));
-    assert.ok(frontmatter["post-steps"][2].run.includes('--downstream "$GITHUB_WORKSPACE/site"'));
+    assert.ok(frontmatter["post-steps"][3].run.includes('--downstream "$GITHUB_WORKSPACE/site"'));
     assert.equal(frontmatter.checkout[0].path, "site");
     assert.ok(frontmatter["post-steps"][0].run.includes('git -C "$GITHUB_WORKSPACE/site" rev-parse HEAD'));
   } finally {

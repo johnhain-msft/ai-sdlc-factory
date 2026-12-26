@@ -66,11 +66,12 @@ for (const [index, value] of TRICKY.entries()) {
 
     const mechanical = parseWorkflow(files.get(`${W}/cascade-mechanical-alpha-to-beta.md`)).frontmatter;
     assert.deepEqual(Object.keys(mechanical).sort(), MECHANICAL_KEYS);
-    assert.deepEqual(Object.keys(mechanical.jobs).sort(), ["detection", "escalate_failure", "finalize_poll_state", "safe_outputs"]);
+    assert.deepEqual(Object.keys(mechanical.jobs).sort(), ["conclusion", "detection", "escalate_failure", "finalize_poll_state", "safe_outputs"]);
     assert.deepEqual(mechanical.jobs.detection, { if: "needs.agent.result == 'success'" }, "the hostile value does not reach the guard");
-    assert.deepEqual(mechanical.jobs.safe_outputs, { if: "needs.agent.result == 'success'" });
+    assert.deepEqual(mechanical.jobs.safe_outputs, { if: "needs.agent.result == 'success' && inputs.dry_run != 'true'" });
+    assert.deepEqual(mechanical.jobs.conclusion, { if: "inputs.dry_run != 'true'" });
     assert.deepEqual(mechanical["safe-outputs"]["create-pull-request"].reviewers, [value]);
-    assert.equal(mechanical["post-steps"].length, 5 + 1 + 1, "five fixed steps, one build command and one verify command");
+    assert.equal(mechanical["post-steps"].length, 6 + 1 + 1, "six fixed steps, one build command and one verify command");
     assert.equal(mechanical["pre-agent-steps"].length, 1);
     for (const job of Object.values(customJobsOf(mechanical.jobs))) assert.equal(job.steps.length >= 4, true);
 
@@ -168,8 +169,9 @@ test("AC62: a hostile MCP server key is serialised as a quoted key, not as struc
 test("AC62: renderer-built expressions are the only ones in a generated file", async () => {
   const { files } = await renderHostile(hostileManifest(TRICKY[1]));
   // needs.safe_outputs...created_issue_number and the correlation fallback are the two expressions of the implement_report job (SPEC-02 AC46);
-  // needs.safe_outputs...code_push_failure_errors reaches the escalation step through its environment only (SPEC-02 AC31)
-  const allowed = /^(?:vars\.APP_CLIENT_ID|secrets\.APP_PRIVATE_KEY|secrets\.COPILOT_GITHUB_TOKEN|secrets\.GITHUB_TOKEN|github\.[a-z_.]+|inputs\.[a-z_]+|steps\.app_token\.outputs\.token|steps\.onboard_app_token\.outputs\.token|steps\.onboard_repositories\.outputs\.names|steps\.setup-agent-output-env\.outputs\.GH_AW_AGENT_OUTPUT|matrix\.[A-Za-z]+|toJSON\([^)]*\)|needs\.safe_outputs\.outputs\.created_issue_number|needs\.safe_outputs\.outputs\.code_push_failure_errors|inputs\.correlation_id \|\| format\('run-\{0\}-\{1\}', github\.run_id, github\.run_attempt\))$/;
+  // needs.safe_outputs...code_push_failure_errors reaches the escalation step through its environment only (SPEC-02 AC31), and
+  // steps.collect_output...output_types the dry-run step of a cascade
+  const allowed = /^(?:vars\.APP_CLIENT_ID|secrets\.APP_PRIVATE_KEY|secrets\.COPILOT_GITHUB_TOKEN|secrets\.GITHUB_TOKEN|github\.[a-z_.]+|inputs\.[a-z_]+|steps\.app_token\.outputs\.token|steps\.onboard_app_token\.outputs\.token|steps\.onboard_repositories\.outputs\.names|steps\.setup-agent-output-env\.outputs\.GH_AW_AGENT_OUTPUT|steps\.collect_output\.outputs\.output_types|matrix\.[A-Za-z]+|toJSON\([^)]*\)|needs\.safe_outputs\.outputs\.created_issue_number|needs\.safe_outputs\.outputs\.code_push_failure_errors|inputs\.correlation_id \|\| format\('run-\{0\}-\{1\}', github\.run_id, github\.run_attempt\))$/;
   for (const [name, text] of files) {
     for (const match of text.matchAll(/\$\{\{\s*([^}]*?)\s*\}\}/g)) assert.match(match[1], allowed, `${name}: \${{ ${match[1]} }}`);
   }

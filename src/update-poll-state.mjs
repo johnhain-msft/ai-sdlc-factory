@@ -13,7 +13,9 @@
 //
 //   success path (finalize_poll_state): all seven flags are required
 //     node "$GITHUB_WORKSPACE/src/update-poll-state.mjs" --slug S --branch B --provenance-file F --base-sha X --head-sha Y --target-sha T --etag E
-//     Y == X: the agent committed nothing; the target is recorded as a no-op and no pull request is looked at.
+//     Y == X: the agent committed nothing; the target is recorded as a no-op and no pull request is looked at. The step of an AI adaptation hands it
+//     AGENT_OUTPUT_TYPES, the output_types of the agent job: when they name a report that the agent could not do the task (report_incomplete, or a
+//     missing tool or missing data), a run without a commit is not a no-op but one failure of the target.
 //     Otherwise an open pull request on branch B of the downstream repository must exist whose provenance file F holds the target at its own
 //     head commit; only then is the pull request recorded. Any other outcome of the verification is one failure of the target.
 //   failure path (escalate_failure): --record-failure with --slug, --target-sha and --workflow-id (the success flags are ignored)
@@ -30,6 +32,7 @@
 import { parseFlags, UsageError } from "./drift/lib/args.mjs";
 import { resolveIo, runAsMain, workspaceOf } from "./drift/lib/cli.mjs";
 import { CORRELATION_ID as CORRELATION_ID_SHAPE, runCorrelationId } from "./drift/lib/correlation.mjs";
+import { COULD_NOT_DO_IT } from "./routing/agent-reports.mjs";
 import { cascadeWorkflowId, findEdgeBySlug, resolveJsonPointer, splitSlug } from "./routing/edges.mjs";
 import { closeFailureIssue, composeFailureBody, composeFailureComment, composeResolutionComment, failureTitle, upsertFailureIssue } from "./routing/failure-issue.mjs";
 import { createRedactor, secretsOfEnvironment } from "./routing/redact.mjs";
@@ -357,6 +360,30 @@ async function successPath({ io, log, edge, flags, central, client, stateDialect
   }
 }
 
+/** The reports of the agent job that it could not do its task (AGENT_OUTPUT_TYPES). */
+const couldNotDoIt = (io) => (io.env.AGENT_OUTPUT_TYPES ?? "").split(",").map((type) => type.trim()).filter((type) => COULD_NOT_DO_IT.includes(type));
+
+/**
+ * One failure of the target: the failure transition is written, the deduplicated issue is opened or updated with the reason and the count, and the
+ * run exits 1. The cursors stay where they were, so the router dispatches the revision again.
+ */
+async function recordTargetFailure({ io, log, edge, flags, central, client, state, write, updatedAt, reason }) {
+  const target = flags["target-sha"];
+  const transition = failureTransition(state, target, updatedAt);
+  log(reason);
+  let writeError = null;
+  try {
+    await writeSyncState({ client, central, name: edge.stateVariable, state: transition, dialect: write });
+  } catch (error) {
+    writeError = error;
+  }
+  const counted = `failure ${transition.failedAttempts} of 2 for ${target}${transition.blockedTargetSha === target ? "; the target is blocked until the downstream changes or reset_blocked is set" : ""}`;
+  const failed = await reportFailureIssue({ io, central, edge, workflowId: cascadeWorkflowId(edge), targetSha: target, reason: `${reason} (${counted})`, log });
+  if (failed !== null) log(failed);
+  if (writeError !== null) log(`the failure could not be recorded in ${edge.stateVariable}: ${writeError.message}`);
+  return 1;
+}
+
 async function verifyAndRecord({ io, log, edge, flags, central, client, stateDialect }) {
   const target = flags["target-sha"];
   const base = flags["base-sha"];
@@ -366,8 +393,11 @@ async function verifyAndRecord({ io, log, edge, flags, central, client, stateDia
   const updatedAt = nowIsoOf(io);
   const { state, dialect: read } = await readSyncState({ client, central, name: edge.stateVariable });
   const write = resolveWriteDialect(stateDialect, read);
+  const fail = (reason) => recordTargetFailure({ io, log, edge, flags, central, client, state, write, updatedAt, reason });
 
   if (head === base) {
+    const reports = couldNotDoIt(io);
+    if (reports.length > 0) return fail(`the agent committed nothing and reported ${reports.join(", ")}, so ${edge.downstreamRepo} was not adapted to ${target}`);
     const next = {
       ...state,
       etag,
@@ -387,20 +417,7 @@ async function verifyAndRecord({ io, log, edge, flags, central, client, stateDia
   const verification = await verifyOpenPullRequest({ client, edge, branch: flags.branch, provenanceFile: flags["provenance-file"], target });
 
   if (verification.pr === null) {
-    const transition = failureTransition(state, target, updatedAt);
-    const reason = `no open pull request of ${edge.downstreamRepo} on ${flags.branch} records ${target} in ${flags["provenance-file"]}: ${verification.reason}`;
-    log(reason);
-    let writeError = null;
-    try {
-      await writeSyncState({ client, central, name: edge.stateVariable, state: transition, dialect: write });
-    } catch (error) {
-      writeError = error;
-    }
-    const counted = `failure ${transition.failedAttempts} of 2 for ${target}${transition.blockedTargetSha === target ? "; the target is blocked until the downstream changes or reset_blocked is set" : ""}`;
-    const failed = await reportFailureIssue({ io, central, edge, workflowId, targetSha: target, reason: `${reason} (${counted})`, log });
-    if (failed !== null) log(failed);
-    if (writeError !== null) log(`the failure could not be recorded in ${edge.stateVariable}: ${writeError.message}`);
-    return 1;
+    return fail(`no open pull request of ${edge.downstreamRepo} on ${flags.branch} records ${target} in ${flags["provenance-file"]}: ${verification.reason}`);
   }
 
   const { pr } = verification;

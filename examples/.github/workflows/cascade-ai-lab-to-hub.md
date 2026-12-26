@@ -197,6 +197,51 @@ post-steps:
       name: sdlc-cascade-shas-${{ github.run_id }}
       path: /tmp/gh-aw/cascade-shas.json
       if-no-files-found: error
+  - name: Prepare the checks of a dry run
+    env:
+      AGENT_OUTPUT_TYPES: ${{ steps.collect_output.outputs.output_types }}
+      PROVENANCE_FILE: content/pages/source-inputs.json
+      PROVENANCE_POINTER: /commit
+    run: |-
+      set -euo pipefail
+      if [ "${DRY_RUN:-}" != "true" ]; then exit 0; fi
+      could_not='(^|,)(report_incomplete|missing_tool|missing_data|report_missing_tool|report_missing_data)(,|$)'
+      if [ -z "$AGENT_OUTPUT_TYPES" ] || [[ "$AGENT_OUTPUT_TYPES" =~ $could_not ]]; then
+        echo "the agent did not do the task: it reported ${AGENT_OUTPUT_TYPES:-nothing}, and its log says why" >&2
+        exit 1
+      fi
+      if [ "$AGENT_HEAD_SHA" != "$BASE_SHA" ]; then
+        echo "dry_run is true but the agent committed $BASE_SHA..$AGENT_HEAD_SHA" >&2
+        exit 1
+      fi
+      cd "$GITHUB_WORKSPACE/hub"
+      git reset --quiet
+      changes="$(mktemp)"
+      git diff --name-only --no-renames -z HEAD -- README.md apps/site/README.md apps/site/client/src/views apps/site/sources.json content/pages content/pages/index.ts content/pages/provenance.json content/pages/source-inputs.json public/pages tests/pages.test.ts > "$changes"
+      git ls-files -z --others --exclude-standard -- README.md apps/site/README.md apps/site/client/src/views apps/site/sources.json content/pages content/pages/index.ts content/pages/provenance.json content/pages/source-inputs.json public/pages tests/pages.test.ts >> "$changes"
+      if [ ! -s "$changes" ]; then exit 0; fi
+      git --literal-pathspecs add --all --force --pathspec-from-file="$changes" --pathspec-file-nul
+      git -c user.name="dry run" -c user.email=dry-run@example.invalid commit --quiet --no-verify -m "What a dry run changed, committed for its checks only"
+      node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      const file = process.env.GITHUB_WORKSPACE + "/hub/" + process.env.PROVENANCE_FILE;
+      let value;
+      try { value = JSON.parse(readFileSync(file, "utf8")); }
+      catch { console.error("the adaptation left no readable " + process.env.PROVENANCE_FILE); process.exit(1); }
+      for (const key of process.env.PROVENANCE_POINTER.split("/").slice(1).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))) value = value?.[key];
+      if (value !== process.env.UPSTREAM_SHA) {
+        console.error("the adaptation did not record " + process.env.UPSTREAM_SHA + " in " + process.env.PROVENANCE_FILE + " (it records " + JSON.stringify(value) + ")");
+        process.exit(1);
+      }
+      '
+      changed="$(git -C "$GITHUB_WORKSPACE/hub" -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)"
+      allowed='^(README\.md|content/pages/index\.ts|content/pages/p[^/]*\.ts|content/pages/provenance\.json|content/pages/source-inputs\.json|public/pages/.*|tests/pages\.test\.ts|apps/site/sources\.json|apps/site/README\.md|apps/site/client/src/views/[^/]*\.tsx)$'
+      bad=0
+      while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        [[ "$file" =~ $allowed ]] || { echo "path outside the allowed files: $file" >&2; bad=1; }
+      done <<< "$changed"
+      exit "$bad"
   - name: node --frozen-intrinsics "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/verify-immutable-gates.mjs" --downstream "$GITHUB_WORKSPACE/hub" --base "$BASE_SHA" --workflow cascade-ai-lab-to-hub
     run: node --frozen-intrinsics "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/verify-immutable-gates.mjs" --downstream "$GITHUB_WORKSPACE/hub" --base "$BASE_SHA" --workflow cascade-ai-lab-to-hub
   - name: npm run build:content
@@ -337,7 +382,9 @@ jobs:
   detection:
     if: needs.agent.result == 'success'
   safe_outputs:
-    if: needs.agent.result == 'success'
+    if: needs.agent.result == 'success' && inputs.dry_run != 'true'
+  conclusion:
+    if: inputs.dry_run != 'true'
   finalize_poll_state:
     needs:
       - agent
@@ -410,6 +457,7 @@ jobs:
           REPO_SLUG: LAB_CONTENT
           BRANCH_NAME: sdlc/cascade-lab-to-hub
           PROVENANCE_FILE: content/pages/source-inputs.json
+          AGENT_OUTPUT_TYPES: ${{ needs.agent.outputs.output_types }}
         run: |-
           node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/update-poll-state.mjs" --slug "$REPO_SLUG" --branch "$BRANCH_NAME" --provenance-file "$PROVENANCE_FILE" --base-sha "$BASE_SHA" --head-sha "$AGENT_HEAD_SHA" --target-sha "$UPSTREAM_SHA" --etag "$UPSTREAM_ETAG" > "${RUNNER_TEMP:-/tmp}/poll-state-result.json"
           cat "${RUNNER_TEMP:-/tmp}/poll-state-result.json"
@@ -778,7 +826,7 @@ Only after that commit, call `create_pull_request` with exactly the branch `sdlc
 
 ## Rules
 
-- When no adaptation is required, leave the worktree clean and make no commit, so the run ends without a pull request.
-- When the dispatch input `dry_run` is `true`, do not run `git commit` and do not call `create_pull_request`.
+- When no adaptation is required, leave the worktree clean, make no commit and call the `noop` tool with the reason, so the run ends without a pull request and the revision counts as handled. When something keeps you from doing the task (a command that fails, a tool or a file that is missing), do not call `noop`: report it, so that the run fails and the revision is tried again.
+- When the dispatch input `dry_run` is `true`, do not run `git commit` and do not call `create_pull_request`. Leave your edits in the worktree, where they are checked after you finish, and call `noop` instead, with one line on what the pull request would have held.
 - Do not edit anything under `upstream/`. The pull request is created only through the safe output; do not publish branches yourself.
 - The shell of this workflow refuses a redirection or a heredoc; write files with the edit tool.
