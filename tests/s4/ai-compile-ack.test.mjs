@@ -53,11 +53,12 @@ test("AC18: verificationGate is the ordered list of command templates of the fir
 test("AC18: each workflow runs the hand-off templates, the helper with its own id and all its declared verification commands", () => {
   for (const spec of AI) {
     const steps = workflowOf(spec).frontmatter["post-steps"];
-    const [handOff, upload, helper, ...commands] = steps;
+    const [handOff, upload, dryRun, helper, ...commands] = steps;
     assert.ok(handOff.run.includes(GATE[0]) && handOff.run.includes(GATE[1]), `${spec.id}: the first step records both revisions`);
     assert.ok(handOff.run.includes('/tmp/gh-aw/cascade-shas.json') && handOff.run.includes('>> "$GITHUB_ENV"'), spec.id);
     assert.equal(upload.uses, "actions/upload-artifact@v4", spec.id);
     assert.equal(upload.with.name, "sdlc-cascade-shas-${{ github.run_id }}", spec.id);
+    assert.equal(dryRun.name, "Prepare the checks of a dry run", spec.id);
     assert.equal(helper.run, GATE[2].replace("<workflow-id>", spec.id), `${spec.id}: the helper`);
     edgeOf(spec).verifyCommands.forEach((command, index) => {
       const run = commands[index].run;
