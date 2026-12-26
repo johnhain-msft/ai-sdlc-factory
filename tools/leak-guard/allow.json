@@ -76,6 +76,35 @@
       "paths": ["tests/s5/summary-report.test.mjs"],
       "lines": [202, 297],
       "reason": "Invented token-shaped constants (63 and 65 characters) passed as scenario environment values; not credentials."
+    },
+    {
+      "rule": "digest:d13",
+      "paths": ["commit:subject"],
+      "commits": ["e6734aa160ca3aee5901c7aaf4dbd9d3ba389210"],
+      "reason": "The title that GitHub wrote for one merge commit names the head branch with its owner, the maintainer handle, which is public by design. The title is published and does not change; squash merges with a title of their own do not repeat it."
+    },
+    {
+      "rule": "issue-or-pr-number",
+      "paths": ["commit:subject"],
+      "commits": ["e6734aa160ca3aee5901c7aaf4dbd9d3ba389210"],
+      "reason": "The same merge title: the number is a pull request of this public repository."
+    },
+    {
+      "rule": "issue-or-pr-number",
+      "paths": ["tests/s2/drift-report-dependency.test.mjs"],
+      "commits": ["de47b379bf76a9ad5177c14a21fce58deed790b9", "94f443c2135c269e82703b5cf694c60427d9056b"],
+      "reason": "A comment that named a pull request of this public repository: the first commit added it, the second one removed it."
+    },
+    {
+      "rule": "issue-or-pr-number",
+      "paths": ["tests/s3/cascade-fallback.test.mjs"],
+      "commits": [
+        "47036e9ace6a8bbea533ea9fbe6e4d2e4531d487",
+        "1d612d80e374b95337c7de4f3102b483a12f3ee2",
+        "35047925f8642465df01a0d604b8d29bcb844700",
+        "42494a1c39eb082a2b34c622a4dc0040dc84c578"
+      ],
+      "reason": "The invented issue number of a fake GitHub in an expected output: two commits added the line and two removed it."
     }
   ]
 }

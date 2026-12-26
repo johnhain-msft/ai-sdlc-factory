@@ -1130,6 +1130,77 @@ test("allow: the history cannot know where a line was in an earlier commit, so l
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The allow list: commits
+// ---------------------------------------------------------------------------------------------------------------------
+
+test("allow: commits is a non-empty list of distinct full commit ids, without lines, not for a tag, and no way round the digest rule", () => {
+  const denylist = makeDenylist([[TERM]]);
+  const one = "a".repeat(40);
+  const two = "b".repeat(40);
+  const entry = (overrides) => ({ rule: "email-any", paths: ["tests/f.test.mjs"], commits: [one], reason: "because", ...overrides });
+  const bad = {
+    "commits that is not a list": entry({ commits: one }),
+    "an empty list": entry({ commits: [] }),
+    "a short id": entry({ commits: [one.slice(0, 10)] }),
+    "an id in capitals": entry({ commits: [one.toUpperCase()] }),
+    "a repeated id": entry({ commits: [one, one] }),
+    "lines as well": entry({ lines: [3] }),
+    "a tag path": entry({ paths: ["tag:message"] }),
+    "a digest under tests": entry({ rule: `digest:${denylist.id(TERM)}` }),
+  };
+  for (const [label, candidate] of Object.entries(bad)) assert.throws(() => allowFor(denylist, [candidate]), /allow list:/, label);
+  assert.doesNotThrow(() => allowFor(denylist, [entry(), entry({ commits: [two] })]), "two commits may have a reason each");
+  assert.throws(() => allowFor(denylist, [entry(), entry({ commits: [two, one] })]), /repeats/);
+  const everywhere = entry({ commits: undefined });
+  assert.throws(() => allowFor(denylist, [everywhere, entry()]), /repeats/, "a waiver of every commit covers this one");
+  assert.throws(() => allowFor(denylist, [entry(), everywhere]), /repeats/, "in either order");
+});
+
+test("allow: commits pin a waiver to those commits of the history: another commit and the tree still fail, and a named commit is stale when it waives nothing, not when it is gone", async (t) => {
+  const denylist = makeDenylist([[HANDLE, "handle"], [NAME, "person"]]);
+  const address = j("alice", "@", "zz-corp.net");
+  const repo = initRepo(t);
+  writeFiles(repo, { "notes.txt": `ask ${address}\n` });
+  const added = commitAll(repo, `merge from ${HANDLE}/one`);
+  writeFiles(repo, { "notes.txt": "ask the owner\n" });
+  const removed = commitAll(repo, `merge from ${HANDLE}/two`);
+  writeFiles(repo, { "notes.txt": "ask the owner first\n" });
+  const clean = commitAll(repo, "a clean commit");
+  const title = (commits) => ({ rule: `digest:${denylist.id(HANDLE)}`, paths: ["commit:subject"], commits, reason: "a title that is published" });
+  const line = (commits) => ({ rule: "email-any", paths: ["notes.txt"], commits, reason: "an invented address, since removed" });
+  const scan = (entries) => scanHistory({ root: repo, denylist: denylist.runtime, allow: allowFor(denylist, entries) });
+
+  const one = await scan([title([added]), line([added])]);
+  assert.deepEqual(failing(one).map((finding) => `${finding.commit === removed ? "second" : "first"} ${key(finding)}`).sort(), [
+    "second commit:subject:1:digest",
+    "second commit:subject:1:digest",
+    "second notes.txt:1:email-any:removed",
+  ]);
+  assert.deepEqual(one.stale, []);
+
+  const both = await scan([title([added, removed]), line([added, removed])]);
+  assert.deepEqual(failing(both), []);
+  assert.deepEqual(both.stale, []);
+
+  const partly = await scan([title([added, removed]), line([added, removed, clean])]);
+  assert.deepEqual(partly.stale.map(({ index, unusedCommits }) => [index, unusedCommits]), [[1, [clean]]]);
+  const useless = await scan([title([added, removed]), line([added, removed]), { ...line([clean]), rule: "secret-shape" }]);
+  assert.deepEqual(useless.stale.map(({ index, unusedCommits }) => [index, unusedCommits]), [[2, undefined]]);
+  const gone = "0".repeat(40);
+  const deleted = await scan([title([added, removed]), line([added, removed, gone]), { ...line([gone]), rule: "secret-shape" }]);
+  assert.deepEqual(deleted.stale, [], "a commit whose branch was deleted has nothing left to waive");
+  const config = configFiles(tempDir(t, "config"), denylist, { version: 1, entries: [title([added, removed]), line([added, removed, clean])] });
+  const run = cli(["--history", "--root", repo, ...config]);
+  assert.equal(run.code, 1);
+  assert.match(run.stdout, new RegExp(`^allow\\.json: entry 2 \\(rule=email-any paths=notes\\.txt\\) waived nothing in commit\\(s\\) ${clean.slice(0, 10)}: remove it$`, "m"));
+
+  writeFiles(repo, { "notes.txt": `ask ${address}\n` });
+  const tree = scanTree({ root: repo, denylist: denylist.runtime, allow: allowFor(denylist, [line([added])]) });
+  assert.deepEqual(failing(tree).map(key), ["notes.txt:1:email-any"], "the same text in the tree is not waived");
+  assert.deepEqual(tree.stale, [], "and an entry about the history is not stale there");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
 // History mode
 // ---------------------------------------------------------------------------------------------------------------------
 

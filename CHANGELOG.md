@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- **The history scan of the leak guard passes on `main` again.** Nine findings in published commits (the title of a merge, a test comment and an invented issue number) were reviewed and waived. An entry of `tools/leak-guard/allow.json` can now name the commits it waives (`commits`), so a reviewed exception for one published commit does not weaken the rule for the tree or for later commits.
+
 ## [0.3.2] - 2026-12-26
 
 Patch release for runs that reported the wrong result: a pull request that could not be published, an AI adaptation that could not do its task, and a dry run that published or hid a failure. The manifest does not change; run `sdlc-reconcile` to regenerate the workflows. This is the first release under the Apache-2.0 license.

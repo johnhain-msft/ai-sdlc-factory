@@ -39,6 +39,8 @@ const NO_DIGEST_ALLOW_UNDER = ["src/", "bin/", "schemas/", "prompts/", "examples
 const COMMIT_PATHS = ["commit:author", "commit:committer", "commit:subject", "commit:body"];
 const TAG_PATHS = ["tag:name", "tag:tagger", "tag:message"];
 const HISTORY_PATHS = [...COMMIT_PATHS, ...TAG_PATHS];
+// A full commit id, SHA-1 or SHA-256.
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const isHistoryPath = (value) => typeof value === "string" && (value.startsWith("commit:") || value.startsWith("tag:"));
 
 const isFixturePath = (file) => file.startsWith(FIXTURE_PREFIX);
@@ -223,16 +225,22 @@ function textFindings(file, text, denylist, extra = {}) {
 // The allowlist (K.5)
 // ---------------------------------------------------------------------------------------------------------------------
 
+// Stands for every commit, and for the tree, in the keys of the waivers.
+const EVERY_COMMIT = "";
+
 function validRelativePath(value) {
   return typeof value === "string" && value.length > 0 && !/[\\*?[\]]/.test(value) && !value.startsWith("/") && !value.endsWith("/") &&
     !value.split("/").includes("..") && !value.split("/").includes("");
 }
 
 /**
- * Validates an allow document ({ version: 1, entries: [{ rule, paths, lines?, reason }] }) against the denylist and returns
- * [{ rule, paths, lines, reason, scope }]. `scope` is "history" for entries about commit or tag metadata, "tree" otherwise.
+ * Validates an allow document ({ version: 1, entries: [{ rule, paths, lines?, commits?, reason }] }) against the denylist and returns
+ * [{ rule, paths, lines, commits, reason, scope }]. `scope` is "history" for entries about commit or tag metadata or about named commits, "tree"
+ * otherwise.
  * `lines` (optional; undefined when absent) narrows a waiver of a file to those line numbers of the tree. A secret-shape waiver
  * of a file must have it: a token-shaped constant is waived where it is, not in the whole file.
+ * `commits` (optional; undefined when absent) narrows a waiver to what those commits published, which cannot change any more: neither the tree nor
+ * another commit is waived by it.
  */
 export function parseAllow(document, { denylist }) {
   const fail = (message) => {
@@ -241,11 +249,11 @@ export function parseAllow(document, { denylist }) {
   if (document === null || typeof document !== "object" || Array.isArray(document)) fail("the document must be a JSON object");
   if (document.version !== 1) fail("version must be 1");
   if (!Array.isArray(document.entries)) fail("entries must be an array");
-  const seen = new Set();
+  const seen = new Map();
   return document.entries.map((entry, index) => {
     const label = `entry ${index + 1}`;
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) fail(`${label} must be an object`);
-    const extra = Object.keys(entry).filter((key) => !["rule", "paths", "lines", "reason"].includes(key));
+    const extra = Object.keys(entry).filter((key) => !["rule", "paths", "lines", "commits", "reason"].includes(key));
     if (extra.length > 0) fail(`${label} has unexpected key(s): ${extra.join(", ")}`);
     if (typeof entry.reason !== "string" || entry.reason.trim() === "") fail(`${label} needs a reason`);
     if (typeof entry.rule !== "string") fail(`${label} needs a rule`);
@@ -266,8 +274,22 @@ export function parseAllow(document, { denylist }) {
       } else if (isDigest && NO_DIGEST_ALLOW_UNDER.some((prefix) => p.startsWith(prefix))) {
         fail(`${label} waives a digest rule under ${NO_DIGEST_ALLOW_UNDER.find((prefix) => p.startsWith(prefix))}, which is never allowed`);
       }
-      if (seen.has(`${entry.rule}\0${p}`)) fail(`${label} repeats a rule and path that another entry already waives`);
-      seen.add(`${entry.rule}\0${p}`);
+    }
+    if (entry.commits !== undefined) {
+      if (entry.lines !== undefined) fail(`${label} has both lines and commits: lines are about the tree, commits about the history`);
+      if (entry.paths.some((p) => TAG_PATHS.includes(p))) fail(`${label} has commits, which a tag path does not have`);
+      if (!Array.isArray(entry.commits) || entry.commits.length === 0 || !entry.commits.every((id) => typeof id === "string" && COMMIT_ID.test(id))) {
+        fail(`${label} has commits that are not a non-empty array of full commit ids`);
+      }
+      if (new Set(entry.commits).size !== entry.commits.length) fail(`${label} names a commit twice`);
+    }
+    for (const p of entry.paths) {
+      const waived = seen.get(`${entry.rule}\0${p}`) ?? [];
+      const commits = entry.commits ?? [EVERY_COMMIT];
+      if (waived.includes(EVERY_COMMIT) || (waived.length > 0 && entry.commits === undefined) || commits.some((id) => waived.includes(id))) {
+        fail(`${label} repeats a rule and path that another entry already waives`);
+      }
+      seen.set(`${entry.rule}\0${p}`, [...waived, ...commits]);
     }
     if (entry.lines !== undefined) {
       if (historyPaths.length > 0) fail(`${label} has lines, which a commit or tag metadata path does not have`);
@@ -275,15 +297,16 @@ export function parseAllow(document, { denylist }) {
         fail(`${label} has lines that are not a non-empty array of positive integers`);
       }
       if (new Set(entry.lines).size !== entry.lines.length) fail(`${label} names a line twice`);
-    } else if (entry.rule === "secret-shape" && historyPaths.length === 0) {
+    } else if (entry.rule === "secret-shape" && historyPaths.length === 0 && entry.commits === undefined) {
       fail(`${label} waives secret-shape for a file and names the lines it waives: add lines: [n, ...]`);
     }
     return {
       rule: entry.rule,
       paths: [...entry.paths],
       lines: entry.lines === undefined ? undefined : [...entry.lines],
+      commits: entry.commits === undefined ? undefined : [...entry.commits],
       reason: entry.reason,
-      scope: historyPaths.length > 0 ? "history" : "tree",
+      scope: historyPaths.length > 0 || entry.commits !== undefined ? "history" : "tree",
     };
   });
 }
@@ -300,29 +323,34 @@ export function loadAllow(file, { denylist }) {
 
 /**
  * Sets `status` on every finding ("fail", "allowed" or "soft") and returns, for each entry, how many findings it waived and how many on each of its
- * lines. A digest hit that sits inside the span of a waived digest hit on the same line is waived with it (an allowed handle contains the owner's
+ * lines and in each of its commits. A digest hit that sits inside the span of a waived digest hit on the same line is waived with it (an allowed
+ * handle contains the owner's
  * first name; allowing the handle must not allow the name elsewhere on the line). With `honorLines` an entry that has lines waives only the findings
  * on those lines: that is the tree, whose line numbers are the file's own. The history cannot honor them, since a line was somewhere else in an
  * earlier commit, so there an entry waives its rule in its paths whatever the line.
  */
 function applyAllow(findings, entries, { honorLines }) {
-  const usage = entries.map((entry) => ({ count: 0, lines: new Map((entry.lines ?? []).map((line) => [line, 0])) }));
+  const tally = (names) => new Map((names ?? []).map((name) => [name, 0]));
+  const usage = entries.map((entry) => ({ count: 0, lines: tally(entry.lines), commits: tally(entry.commits) }));
   const lookup = new Map();
-  entries.forEach((entry, index) => entry.paths.forEach((p) => lookup.set(`${entry.rule}\0${p}`, index)));
+  entries.forEach((entry, index) => {
+    for (const p of entry.paths) for (const commit of entry.commits ?? [EVERY_COMMIT]) lookup.set(`${entry.rule}\0${p}\0${commit}`, index);
+  });
   const groups = new Map();
   for (const finding of findings) {
     if (finding.kind === "soft") {
       finding.status = "soft";
       continue;
     }
-    const index = lookup.get(`${finding.key}\0${finding.path}`);
+    const waiver = `${finding.key}\0${finding.path}\0`;
+    const index = lookup.get(`${waiver}${EVERY_COMMIT}`) ?? lookup.get(`${waiver}${finding.commit ?? EVERY_COMMIT}`);
     const lines = index === undefined ? undefined : entries[index].lines;
     if (index === undefined || (honorLines && lines !== undefined && !lines.includes(finding.line))) {
       finding.status = "fail";
     } else {
       finding.status = "allowed";
       usage[index].count += 1;
-      if (usage[index].lines.has(finding.line)) usage[index].lines.set(finding.line, usage[index].lines.get(finding.line) + 1);
+      for (const [counts, name] of [[usage[index].lines, finding.line], [usage[index].commits, finding.commit]]) if (counts.has(name)) counts.set(name, counts.get(name) + 1);
     }
     if (finding.rule === "digest") {
       const group = `${finding.commit ?? finding.tag ?? ""}\0${finding.side ?? ""}\0${finding.path}\0${finding.line}`;
@@ -341,17 +369,24 @@ function applyAllow(findings, entries, { honorLines }) {
   return usage;
 }
 
-/** The entries of `scope` that waived nothing, and those that waived something but not on every line that they name (`unusedLines`; only a file has lines). */
-function staleEntries(entries, usage, scope) {
+/**
+ * The entries of `scope` that waived nothing, and those that waived something but not on every line (`unusedLines`) or in every commit (`unusedCommits`)
+ * that they name. A named commit that the history no longer has (`hasCommit`), because its branch was deleted, has nothing left to waive and is not stale.
+ */
+function staleEntries(entries, usage, scope, hasCommit = () => true) {
   const stale = [];
   entries.forEach((entry, index) => {
     if (entry.scope !== scope) return;
+    if (entry.commits !== undefined && !entry.commits.some(hasCommit)) return;
     if (usage[index].count === 0) {
       stale.push({ entry, index });
       return;
     }
-    const unusedLines = [...usage[index].lines].filter(([, count]) => count === 0).map(([line]) => line);
+    const unused = (counts) => [...counts].filter(([, count]) => count === 0).map(([name]) => name);
+    const unusedLines = unused(usage[index].lines);
+    const unusedCommits = unused(usage[index].commits).filter(hasCommit);
     if (unusedLines.length > 0) stale.push({ entry, index, unusedLines });
+    if (unusedCommits.length > 0) stale.push({ entry, index, unusedCommits });
   });
   return stale;
 }
@@ -544,7 +579,7 @@ async function scanTagObjects(root, scanText, scanPair) {
 
 export async function scanHistory({ root = DEFAULT_ROOT, denylist, allow = [] } = {}) {
   const findings = [];
-  let commits = 0;
+  const commits = new Set();
   let commit = null;
   let file = null;
   let inHunk = false;
@@ -571,7 +606,7 @@ export async function scanHistory({ root = DEFAULT_ROOT, denylist, allow = [] } 
     record = null;
     const [sha, author, committer, subject, message = ""] = body.split("\x1f");
     commit = sha;
-    commits += 1;
+    commits.add(sha);
     file = null;
     inHunk = false;
     const extra = { commit: sha };
@@ -668,7 +703,8 @@ export async function scanHistory({ root = DEFAULT_ROOT, denylist, allow = [] } 
   }
   const tags = await scanTagObjects(root, scanText, scanPair);
   const usage = applyAllow(findings, allow, { honorLines: false });
-  return { mode: "history", root, commits, tags, findings, stale: staleEntries(allow, usage, "history") };
+  const stale = staleEntries(allow, usage, "history", (id) => commits.has(id));
+  return { mode: "history", root, commits: commits.size, tags, findings, stale };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -708,12 +744,14 @@ const byStatus = (result, status) => result.findings.filter((finding) => finding
 /** Lines for a normal run: every failing finding, every stale entry, then one summary line. */
 export function formatRun(result, mask) {
   const lines = byStatus(result, "fail").map((finding) => formatFinding(finding, mask));
-  for (const { entry, index, unusedLines } of result.stale) {
+  for (const { entry, index, unusedLines, unusedCommits } of result.stale) {
     const where = `entry ${index + 1} (rule=${entry.rule} paths=${entry.paths.map(mask).join(",")})`;
+    const unused = unusedLines ?? unusedCommits?.map((id) => id.slice(0, 10));
+    const place = unusedLines === undefined ? "in commit(s)" : "at line(s)";
     lines.push(
-      unusedLines === undefined
+      unused === undefined
         ? `allow.json: ${where} waived nothing: remove it`
-        : `allow.json: ${where} waived nothing at line(s) ${unusedLines.join(", ")}: remove ${unusedLines.length === 1 ? "it" : "them"}`,
+        : `allow.json: ${where} waived nothing ${place} ${unused.join(", ")}: remove ${unused.length === 1 ? "it" : "them"}`,
     );
   }
   const failing = byStatus(result, "fail");
