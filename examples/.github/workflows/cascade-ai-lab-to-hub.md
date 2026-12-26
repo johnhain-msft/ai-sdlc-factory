@@ -234,7 +234,7 @@ post-steps:
         process.exit(1);
       }
       '
-      changed="$(git -C "$GITHUB_WORKSPACE/hub" diff --name-only --no-renames "$BASE_SHA" HEAD)"
+      changed="$(git -C "$GITHUB_WORKSPACE/hub" -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)"
       allowed='^(README\.md|content/pages/index\.ts|content/pages/p[^/]*\.ts|content/pages/provenance\.json|content/pages/source-inputs\.json|public/pages/.*|tests/pages\.test\.ts|apps/site/sources\.json|apps/site/README\.md|apps/site/client/src/views/[^/]*\.tsx)$'
       bad=0
       while IFS= read -r file; do

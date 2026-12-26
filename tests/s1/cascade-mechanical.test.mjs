@@ -138,7 +138,7 @@ test("AC32: then the artifact upload, the preparation of a dry run, the clean-tr
   assert.equal(steps[2].name, "Prepare the checks of a dry run");
   assert.ok(steps[3].run.includes('git -C "$GITHUB_WORKSPACE/hub" status --porcelain'));
   assert.ok(steps[3].run.includes("exit 1"), "a dirty tree fails the step");
-  assert.ok(steps[4].run.includes('git -C "$GITHUB_WORKSPACE/hub" diff --name-only --no-renames "$BASE_SHA" HEAD'), "renames are not detected, so that the deletion of a file outside the allowed files cannot hide behind the move of it into them");
+  assert.ok(steps[4].run.includes('git -C "$GITHUB_WORKSPACE/hub" -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD'), "renames are not detected, so that the deletion of a file outside the allowed files cannot hide behind the move of it into them");
   assert.ok(steps[4].run.includes("allowed='^(public/docs/.*)$'"), "only paths covered by allowedFiles pass: the entry's `**` is `.*`");
   assert.equal(/\bcase\b/.test(steps[4].run), false, "no shell case pattern, whose `*` would also cross directories");
   // the importer throws before its first write, so a failed import leaves a clean tree and no commit: the check that comes next is what fails the job (SPEC-03 AC62)

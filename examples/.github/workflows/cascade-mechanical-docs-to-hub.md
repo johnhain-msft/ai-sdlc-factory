@@ -141,7 +141,7 @@ post-steps:
   - name: Verify changed paths are covered by the allowed files
     run: |-
       set -euo pipefail
-      changed="$(git -C "$GITHUB_WORKSPACE/hub" diff --name-only --no-renames "$BASE_SHA" HEAD)"
+      changed="$(git -C "$GITHUB_WORKSPACE/hub" -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)"
       allowed='^(public/docs/.*)$'
       bad=0
       while IFS= read -r file; do

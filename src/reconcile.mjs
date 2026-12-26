@@ -2262,8 +2262,8 @@ function allowedPathsLines(edge) {
   const allowed = `^(${edge.allowedFiles.map(allowedFileEre).join("|")})$`;
   return [
     // --no-renames: with rename detection (git's default) a file moved from outside the allowed files into them is listed by its destination only,
-    // and the deletion of its source would go unseen
-    `changed="$(git -C "$GITHUB_WORKSPACE/${downstreamName(edge)}" diff --name-only --no-renames "$BASE_SHA" HEAD)"`,
+    // and the deletion of its source would go unseen. core.quotePath=false: git would print a name with an accent quoted and escaped, which no pattern matches
+    `changed="$(git -C "$GITHUB_WORKSPACE/${downstreamName(edge)}" -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)"`,
     `allowed=${shArg(allowed)}`,
     "bad=0",
     "while IFS= read -r file; do",

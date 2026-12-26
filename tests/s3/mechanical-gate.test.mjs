@@ -328,7 +328,8 @@ function leaveUncommitted(j, { set = {}, remove = [], recordsProvenance = true }
 }
 
 test("a dry run whose import stays uncommitted inside the allowed paths passes every post-step, new and deleted files included, and the build and check commands run on it", withJob({ dryRun: "true" }, (j) => {
-  leaveUncommitted(j, { set: { ...recipe.agentCommits["clean-import"].set, "public/docs/new.json": "{}\n" }, remove: ["public/docs/obsolete.json"] });
+  // the name with an accent: git prints it quoted and escaped unless it is told not to, and the allowed files are compared with what it prints
+  leaveUncommitted(j, { set: { ...recipe.agentCommits["clean-import"].set, "public/docs/new.json": "{}\n", "public/docs/café.json": "{}\n" }, remove: ["public/docs/obsolete.json"] });
   const outcomes = j.runPostSteps();
   assert.equal(failed(outcomes), undefined, JSON.stringify(failed(outcomes)));
   assert.equal(outcomes.length, POST_STEPS.length);
