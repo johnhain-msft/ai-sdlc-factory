@@ -335,6 +335,13 @@ test("a dry run whose import stays uncommitted inside the allowed paths passes e
   assert.deepEqual(j.buildCalls().map((call) => [call.tool, ...call.args]), INVOCATIONS);
   assert.equal(j.sandbox.environment().AGENT_HEAD_SHA, j.base, "the agent committed nothing, and the later steps can still tell");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(j.sandbox.artifacts, "cascade-shas.json"), "utf8")), { baseSha: j.base, headSha: j.base });
+
+  // committed files whose directory git ignores, as committed build output often is: the commit of a real run takes their changes, so a dry run does too
+  j.reset();
+  fs.appendFileSync(j.sandbox.path(`${downstreamName}/.git/info/exclude`), "\npublic/docs/\n");
+  leaveUncommitted(j, { set: { "public/docs/index.json": '{"revision":2}\n' } });
+  const ignored = failed(j.runPostSteps());
+  assert.equal(ignored, undefined, JSON.stringify(ignored));
 }));
 
 test("a dry run still refuses an import that touches a path outside the allowed files, as the real run does: a changed, a new and a deleted file are each named", withJob({ dryRun: "true" }, (j) => {

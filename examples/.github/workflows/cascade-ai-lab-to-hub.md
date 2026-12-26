@@ -220,7 +220,7 @@ post-steps:
       git diff --name-only --no-renames -z HEAD -- README.md apps/site/README.md apps/site/client/src/views apps/site/sources.json content/pages content/pages/index.ts content/pages/provenance.json content/pages/source-inputs.json public/pages tests/pages.test.ts > "$changes"
       git ls-files -z --others --exclude-standard -- README.md apps/site/README.md apps/site/client/src/views apps/site/sources.json content/pages content/pages/index.ts content/pages/provenance.json content/pages/source-inputs.json public/pages tests/pages.test.ts >> "$changes"
       if [ ! -s "$changes" ]; then exit 0; fi
-      git --literal-pathspecs add --all --pathspec-from-file="$changes" --pathspec-file-nul
+      git --literal-pathspecs add --all --force --pathspec-from-file="$changes" --pathspec-file-nul
       git -c user.name="dry run" -c user.email=dry-run@example.invalid commit --quiet --no-verify -m "What a dry run changed, committed for its checks only"
       node --input-type=module -e '
       import { readFileSync } from "node:fs";

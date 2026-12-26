@@ -127,7 +127,7 @@ post-steps:
       git diff --name-only --no-renames -z HEAD -- public/docs > "$changes"
       git ls-files -z --others --exclude-standard -- public/docs >> "$changes"
       if [ ! -s "$changes" ]; then exit 0; fi
-      git --literal-pathspecs add --all --pathspec-from-file="$changes" --pathspec-file-nul
+      git --literal-pathspecs add --all --force --pathspec-from-file="$changes" --pathspec-file-nul
       git -c user.name="dry run" -c user.email=dry-run@example.invalid commit --quiet --no-verify -m "What a dry run changed, committed for its checks only"
   - name: Verify the downstream worktree is clean
     run: |-

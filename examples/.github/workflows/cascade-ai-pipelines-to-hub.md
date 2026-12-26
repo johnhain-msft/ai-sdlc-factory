@@ -216,7 +216,7 @@ post-steps:
       git diff --name-only --no-renames -z HEAD -- content/pipelines/capture/fetch-run-data.mjs content/pipelines/provenance.json content/pipelines/run-data.json public/pipelines tests/pipelines.test.ts > "$changes"
       git ls-files -z --others --exclude-standard -- content/pipelines/capture/fetch-run-data.mjs content/pipelines/provenance.json content/pipelines/run-data.json public/pipelines tests/pipelines.test.ts >> "$changes"
       if [ ! -s "$changes" ]; then exit 0; fi
-      git --literal-pathspecs add --all --pathspec-from-file="$changes" --pathspec-file-nul
+      git --literal-pathspecs add --all --force --pathspec-from-file="$changes" --pathspec-file-nul
       git -c user.name="dry run" -c user.email=dry-run@example.invalid commit --quiet --no-verify -m "What a dry run changed, committed for its checks only"
       node --input-type=module -e '
       import { readFileSync } from "node:fs";

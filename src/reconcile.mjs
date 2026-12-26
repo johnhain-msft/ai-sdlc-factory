@@ -2343,11 +2343,12 @@ function dryRunStep(edge) {
       `cd "$GITHUB_WORKSPACE/${downstreamName(edge)}"`,
       "git reset --quiet",
       'changes="$(mktemp)"',
-      // staging refuses an allowed path that does not exist, so the changed files are listed first and staged by name
+      // staging refuses an allowed path that does not exist, so the changed files are listed first and staged by name; --force because the list leaves out
+      // what git ignores, unless it is tracked, and a tracked file in an ignored directory is refused without it
       `git diff --name-only --no-renames -z HEAD -- ${paths} > "$changes"`,
       `git ls-files -z --others --exclude-standard -- ${paths} >> "$changes"`,
       'if [ ! -s "$changes" ]; then exit 0; fi',
-      gitCommand("--literal-pathspecs", "add", '--all --pathspec-from-file="$changes" --pathspec-file-nul'),
+      gitCommand("--literal-pathspecs", "add", '--all --force --pathspec-from-file="$changes" --pathspec-file-nul'),
       gitCommand('-c user.name="dry run" -c user.email=dry-run@example.invalid', "commit", '--quiet --no-verify -m "What a dry run changed, committed for its checks only"'),
       ...(ai ? [...recordedRevisionLines(edge), ...allowedPathsLines(edge)] : []),
     ].join("\n"),
