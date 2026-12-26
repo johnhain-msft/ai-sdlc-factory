@@ -71,7 +71,7 @@ for (const [index, value] of TRICKY.entries()) {
     assert.deepEqual(mechanical.jobs.safe_outputs, { if: "needs.agent.result == 'success' && inputs.dry_run != 'true'" });
     assert.deepEqual(mechanical.jobs.conclusion, { if: "inputs.dry_run != 'true'" });
     assert.deepEqual(mechanical["safe-outputs"]["create-pull-request"].reviewers, [value]);
-    assert.equal(mechanical["post-steps"].length, 5 + 1 + 1, "five fixed steps, one build command and one verify command");
+    assert.equal(mechanical["post-steps"].length, 6 + 1 + 1, "six fixed steps, one build command and one verify command");
     assert.equal(mechanical["pre-agent-steps"].length, 1);
     for (const job of Object.values(customJobsOf(mechanical.jobs))) assert.equal(job.steps.length >= 4, true);
 

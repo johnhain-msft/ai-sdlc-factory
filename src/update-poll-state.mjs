@@ -32,6 +32,7 @@
 import { parseFlags, UsageError } from "./drift/lib/args.mjs";
 import { resolveIo, runAsMain, workspaceOf } from "./drift/lib/cli.mjs";
 import { CORRELATION_ID as CORRELATION_ID_SHAPE, runCorrelationId } from "./drift/lib/correlation.mjs";
+import { COULD_NOT_DO_IT } from "./routing/agent-reports.mjs";
 import { cascadeWorkflowId, findEdgeBySlug, resolveJsonPointer, splitSlug } from "./routing/edges.mjs";
 import { closeFailureIssue, composeFailureBody, composeFailureComment, composeResolutionComment, failureTitle, upsertFailureIssue } from "./routing/failure-issue.mjs";
 import { createRedactor, secretsOfEnvironment } from "./routing/redact.mjs";
@@ -359,9 +360,8 @@ async function successPath({ io, log, edge, flags, central, client, stateDialect
   }
 }
 
-/** The outputs with which an agent says that it could not do its task, by the name of the safe output or of the tool that reports it. */
-const COULD_NOT_DO_IT = /^(?:report_incomplete|(?:report_)?missing_(?:tool|data))$/;
-const couldNotDoIt = (io) => (io.env.AGENT_OUTPUT_TYPES ?? "").split(",").map((type) => type.trim()).filter((type) => COULD_NOT_DO_IT.test(type));
+/** The reports of the agent job that it could not do its task (AGENT_OUTPUT_TYPES). */
+const couldNotDoIt = (io) => (io.env.AGENT_OUTPUT_TYPES ?? "").split(",").map((type) => type.trim()).filter((type) => COULD_NOT_DO_IT.includes(type));
 
 /**
  * One failure of the target: the failure transition is written, the deduplicated issue is opened or updated with the reason and the count, and the

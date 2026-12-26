@@ -79,9 +79,12 @@ An **AI-adaptation** edge captures evidence first: the upstream diff, the output
 
 After the agent job, two plain jobs finish the run: `finalize_poll_state` verifies that the pull request on the edge's branch records the target commit and updates the state, and `escalate_failure` records a failure and opens the deduplicated failure issue. Each of them ends with a step that needs neither node nor the factory: when the install or the script before it failed, it opens or updates the same issue with `gh` and `jq`.
 
-A run of an AI-adaptation edge that commits nothing is a no-op only when the agent says so by calling `noop`. When the agent reported instead that it could not do the task (`report_incomplete`, or a missing tool or missing data), `finalize_poll_state` counts one failure of the target and opens the failure issue, and the router dispatches the same commit again.
+A run of an AI-adaptation edge that commits nothing is a no-op, unless the agent reported that it could not do the task (`report_incomplete`, or a missing tool or missing data). Then `finalize_poll_state` counts one failure of the target and opens the failure issue, and the router dispatches the same commit again.
 
-**Dry runs.** A cascade workflow that is dispatched by hand with `dry_run` set to `true` publishes nothing: no branch, pull request, issue or state change, whatever the agent does, because `safe_outputs`, `conclusion`, `finalize_poll_state` and `escalate_failure` do not run. The agent leaves its changes in the worktree without a commit, and the steps after it check them there (the allowed files of a mechanical edge, the immutable gates of an AI-adaptation edge, and your build and verify commands), so the result of the agent job is the result of the dry run.
+**Dry runs.** A cascade workflow that is dispatched by hand with `dry_run` set to `true` publishes nothing: no branch, pull request, issue or state change, whatever the agent does, because `safe_outputs`, `conclusion`, `finalize_poll_state` and `escalate_failure` do not run. The agent leaves its changes in the worktree without a commit. The next step fails the run when the agent reported that it could not do the task, or committed anyway. Otherwise it commits the changes under the allowed paths in the job's own checkout, so that the checks after it read them as they read the commit of a real run. For an AI-adaptation edge it also checks the allowed files and the recorded upstream commit, which a real run checks in the jobs that a dry run skips. The result of the agent job is therefore the result of the dry run, with two limits:
+
+- What only `safe_outputs` enforces, such as protected files and the size of the patch, is not checked.
+- `AGENT_HEAD_SHA` still names what the agent committed, which is nothing. A verify command of yours that looks at the committed change and must also run in a dry run compares `git rev-parse HEAD` with `$BASE_SHA` instead.
 
 ## The GitHub App
 

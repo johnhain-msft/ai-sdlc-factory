@@ -318,12 +318,13 @@ test("AC49 AC63 the command line of the failure step hands the real script --rec
 
 // ---- AC46 (the artifact), AC53, AC57, AC65: the agent job ----------------------------------------------------------------------------------------------
 
-test("AC46 AC56 post-steps record the revisions, upload cascade-shas.json as sdlc-cascade-shas-<run id> between the record and the clean-tree check", () => {
+test("AC46 AC56 post-steps record the revisions, upload cascade-shas.json as sdlc-cascade-shas-<run id> between the record and the clean-tree check, and prepare a dry run for that check", () => {
   const steps = authored["post-steps"];
   const record = steps.findIndex((step) => String(step.run ?? "").includes("cascade-shas.json"));
   const upload = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@v4"));
   const clean = steps.findIndex((step) => String(step.run ?? "").includes("status --porcelain"));
-  assert.ok(record === 0 && upload === 1 && clean === 2, `record ${record}, upload ${upload}, clean-tree check ${clean}`);
+  const dryRun = steps.findIndex((step) => step.name === "Prepare the checks of a dry run");
+  assert.ok(record === 0 && upload === 1 && dryRun === 2 && clean === 3, `record ${record}, upload ${upload}, dry run ${dryRun}, clean-tree check ${clean}`);
   assert.deepEqual(steps[upload].with, { name: "sdlc-cascade-shas-${{ github.run_id }}", path: "/tmp/gh-aw/cascade-shas.json", "if-no-files-found": "error" });
   assert.match(steps[record].run, /\{"baseSha":"\$BASE_SHA","headSha":"\$AGENT_HEAD_SHA"\}/);
 });

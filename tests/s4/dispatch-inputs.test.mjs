@@ -180,7 +180,7 @@ test("AC28: dry_run true: every gate still runs, a clean tree passes, and a comm
       const post = committed.runPost();
       const last = post.at(-1);
       assert.equal(last.status, 1, `${spec.id}: ${JSON.stringify(post.map((result) => [result.name, result.status]))}`);
-      assert.match(last.name, /a dry run must not leave a commit/);
+      assert.match(last.name, /^Prepare the checks of a dry run$/);
       assert.match(last.stderr, /dry_run is true but the agent committed/);
       assert.deepEqual(post.slice(0, -1).map((result) => result.status), post.slice(0, -1).map(() => 0), "every gate before it passed");
     } finally {

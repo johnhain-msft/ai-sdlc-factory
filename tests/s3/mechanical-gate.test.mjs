@@ -26,6 +26,7 @@ const IMPORT_COMMAND = edge.importCommands[0].replaceAll("<checkout>", '"$UPSTRE
 const IMPORT_CHECK = "Verify the import recorded the upstream revision";
 const ALLOWED_CHECK = "Verify changed paths are covered by the allowed files";
 const CLEAN_CHECK = "Verify the downstream worktree is clean";
+const DRY_RUN_STEP = "Prepare the checks of a dry run";
 const upstreamName = edge.upstreamRepo.split("/")[1];
 const downstreamName = edge.downstreamRepo.split("/")[1];
 const PREVIOUS = sha("previous");
@@ -62,6 +63,8 @@ function job({ npmRules = [], dryRun = "" } = {}) {
     upstreamHead,
     files: baseFiles(),
     head: base,
+    /** The types of the agent's outputs, as gh-aw publishes them once the agent has ended. */
+    outputTypes: "noop",
     cleanup() {
       sandbox.cleanup();
       bin.cleanup();
@@ -110,6 +113,7 @@ function job({ npmRules = [], dryRun = "" } = {}) {
           continue;
         }
         const env = { ...EMPTY, ...sandbox.environment(), PATH: bin.path(), ...HOST, ...(step.env ?? {}) };
+        if (env.AGENT_OUTPUT_TYPES === "${{ steps.collect_output.outputs.output_types }}") env.AGENT_OUTPUT_TYPES = j.outputTypes;
         const result = sandbox.run(step.run, env, step["working-directory"] ?? "");
         outcomes.push({ name: step.name, status: result.status, stderr: result.stderr, env: sandbox.environment() });
         if (result.status !== 0) break;
@@ -166,8 +170,8 @@ test("AC56 AC57 on a clean commit confined to public/docs the post-steps all exi
   assert.deepEqual(calls.filter((call, index) => index !== 1).map((call) => call.bound.SITE_ORIGIN), new Array(6).fill(null));
   assert.equal(BUILD_AND_CHECKS.length, 7);
   const names = POST_STEPS.map((step) => step.name);
-  assert.deepEqual(names.slice(0, 5), ["Record the base and head revisions", "Upload the cascade revisions", CLEAN_CHECK, ALLOWED_CHECK, IMPORT_CHECK]);
-  assert.equal(names.indexOf(BUILD_AND_CHECKS[0]), 5, "the three verifications all come before the first build command");
+  assert.deepEqual(names.slice(0, 6), ["Record the base and head revisions", "Upload the cascade revisions", DRY_RUN_STEP, CLEAN_CHECK, ALLOWED_CHECK, IMPORT_CHECK]);
+  assert.equal(names.indexOf(BUILD_AND_CHECKS[0]), 6, "the three verifications all come before the first build command");
 
   // the upstream checkout is immutable: no step of the job touched it, and it is still at the revision that the job was pinned to
   assert.equal(j.sandbox.git(`upstream/${upstreamName}`, "status", "--porcelain"), "");
@@ -310,7 +314,7 @@ test("AC62 no commit and an import that recorded the revision already is a succe
   assert.equal(shas.baseSha, shas.headSha);
 }));
 
-// ---- a dry run: the import is checked in the worktree, and nothing is committed ----------------------------------------------------------------------
+// ---- a dry run: what the import left uncommitted is checked as the commit of a real run is --------------------------------------------------------------
 
 /** What the import of a dry run leaves: the files of a recipe entry in the worktree, uncommitted. */
 function leaveUncommitted(j, { set = {}, remove = [], recordsProvenance = true }) {
@@ -329,32 +333,39 @@ test("a dry run whose import stays uncommitted inside the allowed paths passes e
   assert.equal(failed(outcomes), undefined, JSON.stringify(failed(outcomes)));
   assert.equal(outcomes.length, POST_STEPS.length);
   assert.deepEqual(j.buildCalls().map((call) => [call.tool, ...call.args]), INVOCATIONS);
-  assert.equal(j.sandbox.git(downstreamName, "rev-parse", "HEAD"), j.base, "nothing was committed");
+  assert.equal(j.sandbox.environment().AGENT_HEAD_SHA, j.base, "the agent committed nothing, and the later steps can still tell");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(j.sandbox.artifacts, "cascade-shas.json"), "utf8")), { baseSha: j.base, headSha: j.base });
 }));
 
-test("a dry run still refuses an import that touches a path outside the allowed files: a changed, a new and a deleted file are each named", withJob({ dryRun: "true" }, (j) => {
+test("a dry run still refuses an import that touches a path outside the allowed files, as the real run does: a changed, a new and a deleted file are each named", withJob({ dryRun: "true" }, (j) => {
   for (const [label, change, named] of [
-    ["a changed file", { set: { "keep.txt": "changed\n" } }, "keep.txt"],
-    ["a new file", { set: { "stray.txt": "left behind\n" } }, "stray.txt"],
-    ["a deleted file", { remove: ["keep.txt"] }, "keep.txt"],
+    ["a changed file", { set: { "keep.txt": "changed\n" } }, " M keep.txt"],
+    ["a new file", { set: { "stray.txt": "left behind\n" } }, "?? stray.txt"],
+    ["a deleted file", { remove: ["keep.txt"] }, " D keep.txt"],
   ]) {
     j.reset();
     leaveUncommitted(j, change);
     const outcomes = j.runPostSteps();
-    assert.equal(failed(outcomes)?.name, ALLOWED_CHECK, label);
-    assert.ok(failed(outcomes).stderr.includes(`path outside the allowed files: ${named}`), `${label}: ${failed(outcomes).stderr}`);
+    assert.equal(failed(outcomes)?.name, CLEAN_CHECK, label);
+    assert.ok(failed(outcomes).stderr.includes(named), `${label}: ${failed(outcomes).stderr}`);
     assert.equal(j.toolCalls().length, 0, label);
   }
 }));
 
-test("a dry run that left a commit, or whose import recorded nothing, fails", withJob({ dryRun: "true" }, (j) => {
+test("a dry run fails when the agent left a commit, reported that it could not do the task, or ran an import that recorded nothing", withJob({ dryRun: "true" }, (j) => {
   const head = j.commit("clean-import");
   const committed = failed(j.runPostSteps());
-  assert.equal(committed?.name, CLEAN_CHECK);
+  assert.equal(committed?.name, DRY_RUN_STEP);
   assert.ok(committed.stderr.includes(`dry_run is true but the agent committed ${j.base}..${head}`), committed.stderr);
   j.reset();
   leaveUncommitted(j, { set: recipe.agentCommits["clean-import"].set, recordsProvenance: false });
   assert.equal(failed(j.runPostSteps())?.name, IMPORT_CHECK);
+  j.reset();
+  leaveUncommitted(j, recipe.agentCommits["clean-import"]);
+  j.outputTypes = "report_incomplete";
+  const incomplete = failed(j.runPostSteps());
+  assert.equal(incomplete?.name, DRY_RUN_STEP);
+  assert.match(incomplete.stderr, /the agent did not do the task: it reported report_incomplete/);
 }));
 
 test("dry_run false is no dry run: an uncommitted import fails the clean-tree check, and a dry_run that is none of the three values stops the job before the agent", withJob({ dryRun: "false" }, (j) => {

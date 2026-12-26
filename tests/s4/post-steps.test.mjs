@@ -7,7 +7,7 @@ import test from "node:test";
 import { git, readText, writeFiles } from "./helpers/fixtures.mjs";
 import { SOURCE_FILES, commandOf, downstreamName, factoryDirectory, fileIn, json, pathsOf, postRunChecks, verifyGate } from "./helpers/example-world.mjs";
 import { commitInDownstream, createRun } from "./helpers/runtime.mjs";
-import { AI, edgeOf, presetManifest, workflowOf } from "./helpers/workflows.mjs";
+import { AI, edgeOf, lockOf, presetManifest, workflowOf } from "./helpers/workflows.mjs";
 
 const CONTENT = AI.find((spec) => pathsOf(spec).sourceManifest);
 const PIPELINES = AI.find((spec) => pathsOf(spec).capture);
@@ -15,6 +15,8 @@ const postOf = (spec) => workflowOf(spec).frontmatter["post-steps"];
 const named = (spec, pattern) => postOf(spec).find((step) => pattern.test(String(step.name ?? "")));
 const HELPER = (spec) => `node --frozen-intrinsics "$GITHUB_WORKSPACE/${factoryDirectory(presetManifest())}/src/verify-immutable-gates.mjs" --downstream "$GITHUB_WORKSPACE/${downstreamName(spec)}" --base "$BASE_SHA" --workflow ${spec.id}`;
 const PROVENANCE_CHECK = /committed provenance records upstream_sha/;
+const DRY_RUN_STEP = /^Prepare the checks of a dry run$/;
+const CLEAN = /status --porcelain/;
 const preStatuses = (run) => run.pre().map(() => 0);
 
 /** A run whose pre-agent-steps have run and whose agent has done the deterministic sequence of its prompt: a provenance bump, committed. */
@@ -31,6 +33,8 @@ function idle(spec, options = {}) {
   assert.deepEqual(run.runPre().map((result) => result.status), preStatuses(run), `${spec.id}: the pre-agent-steps`);
   return run;
 }
+/** What the agent of a dry run runs: the commands of the prompt but the last two, which add and commit. */
+const withoutCommit = (run) => run.promptCommands().split("\n").filter((line) => !/^git (?:add|commit) /.test(line)).join("\n");
 /** The first post-step (the revision hand-off), which a later step needs; it records the head of the moment. */
 function handOff(run) {
   const result = run.step(run.post()[0]);
@@ -46,16 +50,17 @@ function check(run, spec, pattern, extra = {}) {
 }
 const showJson = (run, file) => JSON.parse(git(run.downstream, ["show", `HEAD:${file}`]).stdout);
 
-test("AC68: the post-steps are the hand-off, artifact upload, installed helper, every declared verification command and then the post-run checks, in that order", () => {
+test("AC68: the post-steps are the hand-off, artifact upload, preparation of a dry run, installed helper, every declared verification command and then the post-run checks, in that order", () => {
   for (const spec of AI) {
     const steps = postOf(spec);
-    const [first, upload, helper, ...rest] = steps;
+    const [first, upload, dryRun, helper, ...rest] = steps;
     assert.ok(first.run.includes('BASE_SHA="$(cat /tmp/gh-aw/base-sha.txt)"'), spec.id);
     assert.ok(first.run.includes('[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]') && first.run.includes("exit 1"), `${spec.id}: BASE_SHA must be 40 lowercase hex before it is appended`);
     assert.ok(first.run.includes(`AGENT_HEAD_SHA="$(git -C "$GITHUB_WORKSPACE/${downstreamName(spec)}" rev-parse HEAD)"`), spec.id);
     assert.ok(first.run.includes('{"baseSha":"$BASE_SHA","headSha":"$AGENT_HEAD_SHA"}'), spec.id);
     assert.ok(first.run.includes('{ echo "BASE_SHA=$BASE_SHA"; echo "AGENT_HEAD_SHA=$AGENT_HEAD_SHA"; } >> "$GITHUB_ENV"'), spec.id);
     assert.deepEqual(upload, { name: "Upload the cascade revisions", uses: "actions/upload-artifact@v4", with: { name: "sdlc-cascade-shas-${{ github.run_id }}", path: "/tmp/gh-aw/cascade-shas.json", "if-no-files-found": "error" } }, spec.id);
+    assert.match(dryRun.name, DRY_RUN_STEP, spec.id);
     assert.equal(helper.run, HELPER(spec), `${spec.id}: the helper, with the workflow's id`);
     const commands = verifyGate(spec).map(commandOf);
     rest.slice(0, commands.length).forEach((step, index) => {
@@ -140,27 +145,81 @@ test("AC68/AC72: a stale bundle (a provenance bump committed without the rebuilt
   }
 });
 
-test("a dry run leaves its adaptation uncommitted: the clean-tree check accepts the edits then and only then", () => {
-  const CLEAN = /status --porcelain/;
-  const edit = (run, text = "an edit of the agent\n") => fs.writeFileSync(path.join(run.downstream, "README.md"), text);
+test("a dry run whose agent left a complete adaptation uncommitted passes every post-step of a real run, and still says that the agent committed nothing", () => {
   for (const spec of AI) {
-    const dry = idle(spec, { inputs: { dry_run: "true" } });
+    const run = idle(spec, { inputs: { dry_run: "true", on_commit_only_advance: "bump-provenance" } });
     try {
-      edit(dry);
-      const accepted = check(dry, spec, CLEAN);
-      assert.equal(accepted.status, 0, `${spec.id}: ${accepted.stderr}`);
-      // a commit is refused by the edge's own check for it (AC28), so here the usual rule holds again: nothing may be left beside it
-      commitInDownstream(dry, { "committed.txt": "a commit of the agent\n" });
-      edit(dry, "an edit after the commit\n");
-      assert.equal(check(dry, spec, CLEAN).status, 1, `${spec.id}: edits beside a commit`);
+      const agent = run.script(withoutCommit(run));
+      assert.equal(agent.status, 0, `${spec.id}: ${agent.stdout}${agent.stderr}`);
+      assert.equal(run.head(), run.baseSha, `${spec.id}: the agent committed nothing`);
+      assert.notEqual(run.porcelain(), "", `${spec.id}: and left its changes in the worktree`);
+      const results = run.runPost();
+      assert.deepEqual(results.filter((result) => result.status !== 0), [], spec.id);
+      assert.equal(results.length, postOf(spec).length, `${spec.id}: every step ran`);
+      assert.equal(run.box.environment().AGENT_HEAD_SHA, run.baseSha, spec.id);
+      assert.deepEqual(JSON.parse(readText(path.join(run.box.artifacts, "cascade-shas.json"))), { baseSha: run.baseSha, headSha: run.baseSha }, spec.id);
     } finally {
-      dry.cleanup();
+      run.cleanup();
     }
+  }
+});
+
+test("a dry run fails on what a real run would refuse: output that was not rebuilt, files outside the allowed ones and an adaptation that does not record the revision", () => {
+  const run = idle(CONTENT, { inputs: { dry_run: "true" } });
+  try {
+    const paths = pathsOf(CONTENT);
+    const started = fs.readFileSync(run.box.envFile, "utf8");
+    // the revision is recorded where the edge and its generated files read it, and nothing is rebuilt from it
+    const bump = Object.fromEntries([paths.provenance, paths.inputProvenance].map((file) => [file, json({ ...showJson(run, file), commit: run.upstreamSha })]));
+    const beside = `${path.posix.dirname(paths.provenance)}/notes.txt`;
+    for (const [label, files, step, message] of [
+      ["output that was not rebuilt", bump, CLEAN, ` M ${paths.generated}`],
+      ["a file beside the allowed ones", { ...bump, [beside]: "a note of the agent\n" }, DRY_RUN_STEP, `path outside the allowed files: ${beside}`],
+      ["a file where the edge writes nothing", { "stray.txt": "left behind\n" }, CLEAN, "?? stray.txt"],
+      ["an adaptation that does not record the revision", { "README.md": "an edit of the agent\n" }, DRY_RUN_STEP, `the adaptation did not record ${run.upstreamSha}`],
+    ]) {
+      git(run.downstream, ["reset", "--quiet", "--hard", run.baseSha]);
+      git(run.downstream, ["clean", "--quiet", "--force", "-d"]);
+      run.box.writeEnv(started);
+      writeFiles(run.downstream, files);
+      const failed = run.runPost().at(-1);
+      assert.equal(failed.status, 1, label);
+      assert.match(failed.name, step, label);
+      assert.ok(failed.stderr.includes(message), `${label}: ${failed.stderr}`);
+    }
+  } finally {
+    run.cleanup();
+  }
+});
+
+test("a dry run fails when the agent reported that it could not do the task; a real run leaves the report to finalize_poll_state and the edits alone", () => {
+  for (const spec of AI) {
+    const run = idle(spec, { inputs: { dry_run: "true" } });
+    try {
+      for (const types of ["report_incomplete", "noop,report_incomplete", "missing_tool", "report_missing_data,noop", ""]) {
+        run.outputTypes = types;
+        const refused = check(run, spec, DRY_RUN_STEP);
+        assert.equal(refused.status, 1, `${spec.id}: ${types}`);
+        assert.ok(refused.stderr.includes(`it reported ${types || "nothing"},`), refused.stderr);
+      }
+      run.outputTypes = "noop";
+      assert.equal(check(run, spec, DRY_RUN_STEP).status, 0, `${spec.id}: a noop is no such report`);
+    } finally {
+      run.cleanup();
+    }
+    // where the types come from in the compiled workflow: the step that the agent job publishes them from, ahead of the post-steps
+    const { agent } = lockOf(spec).jobs;
+    assert.equal(agent.outputs.output_types, "${{ steps.collect_output.outputs.output_types }}", spec.id);
+    const source = agent.steps.findIndex((step) => step.id === "collect_output");
+    assert.ok(source >= 0 && source < agent.steps.findIndex((step) => DRY_RUN_STEP.test(step.name)), spec.id);
   }
   const real = idle(CONTENT, { inputs: { dry_run: "false" } });
   try {
-    edit(real);
-    assert.equal(check(real, CONTENT, CLEAN).status, 1, "dry_run false is no dry run");
+    real.outputTypes = "report_incomplete";
+    fs.writeFileSync(path.join(real.downstream, "README.md"), "an edit of the agent\n");
+    assert.equal(check(real, CONTENT, DRY_RUN_STEP).status, 0);
+    assert.equal(real.head(), real.baseSha, "nothing was committed");
+    assert.equal(check(real, CONTENT, CLEAN).status, 1, "so the uncommitted edit still fails the clean-tree check");
   } finally {
     real.cleanup();
   }
@@ -179,7 +238,7 @@ test("AC20: the helper step is the exact command of each workflow, and an edit t
       assert.match(last.name, /verify-immutable-gates/);
       assert.match(last.stdout, /"status":"violation"/);
       assert.ok(last.stdout.includes(JSON.stringify(locked)), last.stdout);
-      assert.equal(results.length, 3, `${spec.id}: the hand-off, the upload and the helper ran, and nothing after the failed helper`);
+      assert.equal(results.length, 4, `${spec.id}: the hand-off, the upload, the dry-run step and the helper ran, and nothing after the failed helper`);
     } finally {
       dirty.cleanup();
     }

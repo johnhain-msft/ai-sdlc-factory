@@ -103,14 +103,32 @@ post-steps:
       name: sdlc-cascade-shas-${{ github.run_id }}
       path: /tmp/gh-aw/cascade-shas.json
       if-no-files-found: error
-  - name: Verify the downstream worktree is clean
+  - name: Prepare the checks of a dry run
+    env:
+      AGENT_OUTPUT_TYPES: ${{ steps.collect_output.outputs.output_types }}
     run: |-
       set -euo pipefail
-      if [ "${DRY_RUN:-}" = "true" ] && [ "$AGENT_HEAD_SHA" != "$BASE_SHA" ]; then
+      if [ "${DRY_RUN:-}" != "true" ]; then exit 0; fi
+      could_not='(^|,)(report_incomplete|missing_tool|missing_data|report_missing_tool|report_missing_data)(,|$)'
+      if [ -z "$AGENT_OUTPUT_TYPES" ] || [[ "$AGENT_OUTPUT_TYPES" =~ $could_not ]]; then
+        echo "the agent did not do the task: it reported ${AGENT_OUTPUT_TYPES:-nothing}, and its log says why" >&2
+        exit 1
+      fi
+      if [ "$AGENT_HEAD_SHA" != "$BASE_SHA" ]; then
         echo "dry_run is true but the agent committed $BASE_SHA..$AGENT_HEAD_SHA" >&2
         exit 1
       fi
-      if [ "${DRY_RUN:-}" = "true" ] && [ "$AGENT_HEAD_SHA" = "$BASE_SHA" ]; then exit 0; fi
+      cd "$GITHUB_WORKSPACE/hub"
+      git reset --quiet
+      changes="$(mktemp)"
+      git diff --name-only --no-renames -z HEAD -- public/orchestrator > "$changes"
+      git ls-files -z --others --exclude-standard -- public/orchestrator >> "$changes"
+      if [ ! -s "$changes" ]; then exit 0; fi
+      git --literal-pathspecs add --all --pathspec-from-file="$changes" --pathspec-file-nul
+      git -c user.name="dry run" -c user.email=dry-run@example.invalid commit --quiet --no-verify -m "What a dry run changed, committed for its checks only"
+  - name: Verify the downstream worktree is clean
+    run: |-
+      set -euo pipefail
       status="$(git -C "$GITHUB_WORKSPACE/hub" status --porcelain)"
       if [ -n "$status" ]; then
         echo "worktree is not clean:" >&2
@@ -121,9 +139,6 @@ post-steps:
     run: |-
       set -euo pipefail
       changed="$(git -C "$GITHUB_WORKSPACE/hub" diff --name-only --no-renames "$BASE_SHA" HEAD)"
-      if [ "${DRY_RUN:-}" = "true" ]; then
-        changed="$(git -C "$GITHUB_WORKSPACE/hub" diff --name-only --no-renames "$BASE_SHA" && git -C "$GITHUB_WORKSPACE/hub" ls-files --others --exclude-standard)"
-      fi
       allowed='^(public/orchestrator/.*)$'
       bad=0
       while IFS= read -r file; do
@@ -587,6 +602,6 @@ git commit -m "chore(cascade): import orchestrator $UPSTREAM_SHA"
 
 3. Call `create_pull_request` with exactly the branch `sdlc/cascade-orchestrator-to-hub`.
 
-When `$DRY_RUN` is `true`, do only the first action: do not commit, do not call `create_pull_request`, and call `noop` instead, with one line on what the import changed.
+When `$DRY_RUN` is `true`, do only the first action and leave what the import changed in the worktree, where it is checked after you finish: do not commit, do not call `create_pull_request`, and call `noop` instead, with one line on what the import changed.
 
 The variables `UPSTREAM_DIR`, `UPSTREAM_SHA`, `PREVIOUS_SHA`, `BASE_SHA`, `BRANCH_NAME` and `DRY_RUN` are exported for you. The verification commands run after you finish. Do not edit the upstream checkout, and do not publish branches yourself: the pull request is created only by the safe output.

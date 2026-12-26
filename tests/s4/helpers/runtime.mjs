@@ -70,8 +70,8 @@ export function dispatchInputs(spec, overrides = {}) {
   };
 }
 
-/** Replaces the `${{ inputs.x }}`, `${{ github.token }}` and `${{ secrets.x }}` of a step's env with the values of the run. */
-function resolveEnv(env, inputs) {
+/** Replaces the `${{ inputs.x }}`, `${{ github.token }}` and `${{ secrets.x }}` of a step's env, and the types of the agent's outputs, with the values of the run. */
+function resolveEnv(env, inputs, outputTypes) {
   const resolved = {};
   for (const [name, value] of Object.entries(env ?? {})) {
     resolved[name] = String(value).replace(/\$\{\{\s*([^}]*?)\s*\}\}/g, (_, expression) => {
@@ -80,6 +80,7 @@ function resolveEnv(env, inputs) {
         if (!Object.hasOwn(inputs, key)) throw new Error(`the dispatch carries no input ${key}`);
         return inputs[key];
       }
+      if (expression === "steps.collect_output.outputs.output_types") return outputTypes;
       if (expression === "github.token" || expression.startsWith("secrets.") || /^steps\.(?:app_token|factory_token)\.outputs\.token$/.test(expression)) return "stub-token";
       throw new Error(`this runtime cannot resolve \${{ ${expression} }}`);
     });
@@ -204,6 +205,8 @@ export function createRun(spec, options = {}) {
     upstreamSha,
     workspace: box.work,
     log,
+    /** The types of the agent's outputs, as gh-aw publishes them once the agent has ended. */
+    outputTypes: "noop",
     /** The environment of a step: the run's own, the stand-ins, the lines that earlier steps appended to GITHUB_ENV, then the step's. */
     env(step = {}, extra = {}) {
       return {
@@ -219,10 +222,12 @@ export function createRun(spec, options = {}) {
         GIT_CONFIG_GLOBAL: forward(path.join(box.root, "no-global-config")),
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_TERMINAL_PROMPT: "0",
+        // Git for Windows' bash rewrites a variable that looks like a path, such as a JSON pointer, when it starts node; the Linux runner does not
+        MSYS2_ENV_CONV_EXCL: "PROVENANCE_POINTER;PROVENANCE_FILE",
         GH_TOKEN: "stub-token",
         ...IDENTITY,
         ...box.environment(),
-        ...resolveEnv(step.env, inputs),
+        ...resolveEnv(step.env, inputs, run.outputTypes),
         ...extra,
       };
     },

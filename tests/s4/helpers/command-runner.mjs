@@ -25,5 +25,6 @@ if (tool === "npm" && same(args, plan.inputAccept)) {
 if (tool === "npm" && same(args, plan.build) && plan.generated) {
   const { source, target } = plan.generated;
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.copyFileSync(source, target);
+  // written, not copied: a copy keeps the time of its source on Windows, and git compares times by the second, so it could take a changed file of the same size for unchanged
+  fs.writeFileSync(target, fs.readFileSync(source));
 }
