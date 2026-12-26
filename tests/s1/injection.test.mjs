@@ -66,9 +66,10 @@ for (const [index, value] of TRICKY.entries()) {
 
     const mechanical = parseWorkflow(files.get(`${W}/cascade-mechanical-alpha-to-beta.md`)).frontmatter;
     assert.deepEqual(Object.keys(mechanical).sort(), MECHANICAL_KEYS);
-    assert.deepEqual(Object.keys(mechanical.jobs).sort(), ["detection", "escalate_failure", "finalize_poll_state", "safe_outputs"]);
+    assert.deepEqual(Object.keys(mechanical.jobs).sort(), ["conclusion", "detection", "escalate_failure", "finalize_poll_state", "safe_outputs"]);
     assert.deepEqual(mechanical.jobs.detection, { if: "needs.agent.result == 'success'" }, "the hostile value does not reach the guard");
-    assert.deepEqual(mechanical.jobs.safe_outputs, { if: "needs.agent.result == 'success'" });
+    assert.deepEqual(mechanical.jobs.safe_outputs, { if: "needs.agent.result == 'success' && inputs.dry_run != 'true'" });
+    assert.deepEqual(mechanical.jobs.conclusion, { if: "inputs.dry_run != 'true'" });
     assert.deepEqual(mechanical["safe-outputs"]["create-pull-request"].reviewers, [value]);
     assert.equal(mechanical["post-steps"].length, 5 + 1 + 1, "five fixed steps, one build command and one verify command");
     assert.equal(mechanical["pre-agent-steps"].length, 1);

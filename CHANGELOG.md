@@ -18,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **A dry run of a cascade publishes nothing.** Only the two custom jobs of a cascade workflow looked at `dry_run`, so an agent that called `create_pull_request` in a dry run opened a real pull request that the sync state never recorded. The mechanical prompt did not mention dry runs at all. `safe_outputs` and `conclusion` now also require that the run is no dry run, as they already do in drift workflows; both prompts tell the agent to leave its changes uncommitted and to call `noop`; and the post-steps check those uncommitted changes instead of failing on them. A mechanical cascade refuses a `dry_run` that is not empty, `true` or `false`, as an AI-adaptation cascade already did.
+- **An AI-adaptation run that could not do its task is a failure, not a no-op.** An agent that committed nothing and reported `report_incomplete` or a missing tool was recorded as "nothing to adapt", so the upstream commit counted as handled and was never tried again. `finalize_poll_state` now reads what the agent reported (`AGENT_OUTPUT_TYPES`): such a run is one failure of the target, opens the `[sdlc-failure]` issue, and is dispatched again. The prompt asks an agent that has nothing to adapt to call `noop`, because gh-aw marks a run that ends without any output as incomplete.
 - **License metadata matches `LICENSE` and `package.json`: Apache-2.0.** The README, `aw.yml` and their package tests no longer say MIT.
 
 ## [0.3.1] - 2026-12-05

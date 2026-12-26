@@ -64,6 +64,7 @@ test("AC32/AC53 runtime: base and head artifacts record real Git revisions and s
     PREVIOUS_SHA: HEX_B,
     BRANCH_NAME: edge.branchName,
     UPSTREAM_DIR: `${box.run('printf "%s" "$GITHUB_WORKSPACE"').stdout}/upstream/alpha-service`,
+    DRY_RUN: "",
   });
   const head = box.revision("beta-docs", { "docs/imported/source.json": '{"revision":2}\n' }, base);
   success(box.run(frontmatter["post-steps"][0].run, box.environment()), "post-agent handoff");

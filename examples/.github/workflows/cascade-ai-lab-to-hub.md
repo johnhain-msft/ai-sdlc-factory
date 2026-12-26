@@ -208,6 +208,7 @@ post-steps:
   - name: git -C "$GITHUB_WORKSPACE/hub" status --porcelain
     run: |-
       set -euo pipefail
+      if [ "${DRY_RUN:-}" = "true" ] && [ "$AGENT_HEAD_SHA" = "$BASE_SHA" ]; then exit 0; fi
       status="$(git -C "$GITHUB_WORKSPACE/hub" status --porcelain)"
       if [ -n "$status" ]; then
         echo "worktree is not clean:" >&2
@@ -337,7 +338,9 @@ jobs:
   detection:
     if: needs.agent.result == 'success'
   safe_outputs:
-    if: needs.agent.result == 'success'
+    if: needs.agent.result == 'success' && inputs.dry_run != 'true'
+  conclusion:
+    if: inputs.dry_run != 'true'
   finalize_poll_state:
     needs:
       - agent
@@ -410,6 +413,7 @@ jobs:
           REPO_SLUG: LAB_CONTENT
           BRANCH_NAME: sdlc/cascade-lab-to-hub
           PROVENANCE_FILE: content/pages/source-inputs.json
+          AGENT_OUTPUT_TYPES: ${{ needs.agent.outputs.output_types }}
         run: |-
           node "$GITHUB_WORKSPACE/node_modules/ai-sdlc-factory/src/update-poll-state.mjs" --slug "$REPO_SLUG" --branch "$BRANCH_NAME" --provenance-file "$PROVENANCE_FILE" --base-sha "$BASE_SHA" --head-sha "$AGENT_HEAD_SHA" --target-sha "$UPSTREAM_SHA" --etag "$UPSTREAM_ETAG" > "${RUNNER_TEMP:-/tmp}/poll-state-result.json"
           cat "${RUNNER_TEMP:-/tmp}/poll-state-result.json"
@@ -778,7 +782,7 @@ Only after that commit, call `create_pull_request` with exactly the branch `sdlc
 
 ## Rules
 
-- When no adaptation is required, leave the worktree clean and make no commit, so the run ends without a pull request.
-- When the dispatch input `dry_run` is `true`, do not run `git commit` and do not call `create_pull_request`.
+- When no adaptation is required, leave the worktree clean, make no commit and call the `noop` tool with the reason, so the run ends without a pull request and the revision counts as handled. When something keeps you from doing the task (a command that fails, a tool or a file that is missing), do not call `noop`: report it, so that the run fails and the revision is tried again.
+- When the dispatch input `dry_run` is `true`, do not run `git commit` and do not call `create_pull_request`. Call `noop` instead, with one line on what the pull request would have held.
 - Do not edit anything under `upstream/`. The pull request is created only through the safe output; do not publish branches yourself.
 - The shell of this workflow refuses a redirection or a heredoc; write files with the edit tool.

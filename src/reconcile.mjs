@@ -1367,9 +1367,13 @@ function isCleanTreeCheck(command) {
   return /^git(?:\s+-C\s+(?:"[^"]*"|\S+))?\s+status\s+--porcelain$/.test(command.trim());
 }
 
-function cleanTreeScript(command) {
+/** A dry run of a cascade leaves its edits uncommitted on purpose, so a worktree that is not clean is what it should end with. */
+const DRY_RUN_LEAVES_EDITS = 'if [ "${DRY_RUN:-}" = "true" ] && [ "$AGENT_HEAD_SHA" = "$BASE_SHA" ]; then exit 0; fi';
+
+function cleanTreeScript(command, { cascade = false } = {}) {
   return [
     "set -euo pipefail",
+    ...(cascade ? [DRY_RUN_LEAVES_EDITS] : []),
     `status="$(${command.trim()})"`,
     'if [ -n "$status" ]; then',
     '  echo "worktree is not clean:" >&2',
@@ -1380,9 +1384,9 @@ function cleanTreeScript(command) {
 }
 
 /** One post-step per command: named by its command, run verbatim, with no continue-on-error or if. */
-function verifyStep(ctx, command, workingDirectory) {
+function verifyStep(ctx, command, workingDirectory, { cascade = false } = {}) {
   const text = fillCommand(ctx, command).replace(/\n+$/u, "");
-  const step = { name: stepNameOf(text), run: isCleanTreeCheck(text) ? cleanTreeScript(text) : text };
+  const step = { name: stepNameOf(text), run: isCleanTreeCheck(text) ? cleanTreeScript(text, { cascade }) : text };
   if (usesGhCli(text)) step.env = { GH_TOKEN: expr("github.token") };
   if (workingDirectory) step["working-directory"] = workingDirectory;
   return step;
@@ -1410,18 +1414,21 @@ function isPostRunCheck(command) {
  * gate would still reach the pull request. The compiler joins `jobs.<built-in>.if` to its own condition with
  * `&&`, so this guard can only narrow when the two jobs run (SPEC-01 AC29).
  *
- * A dry run of a drift workflow (SPEC-02 AC8) must create no branch, pull request, issue or label, so every built-in
- * job that holds a write permission is guarded on `inputs.dry_run` as well: `safe_outputs` (it publishes) and
- * `conclusion` (it opens the failure, missing-tool and incomplete-run issues). The `activation` job cannot be
- * guarded, because the agent needs it, and it writes only the compiler's own blocked-version notification.
+ * A dry run of a drift workflow (SPEC-02 AC8) or of a cascade must create no branch, pull request, issue or label, so
+ * every built-in job that holds a write permission is guarded on `inputs.dry_run` as well: `safe_outputs` (it publishes)
+ * and `conclusion` (it opens the failure, missing-tool and incomplete-run issues). The prompt forbids the pull request in
+ * a dry run too, but an agent that ignores it must not be able to publish one, least of all a cascade's, which the
+ * skipped finalize_poll_state would leave unrecorded. The `activation` job cannot be guarded, because the agent needs it,
+ * and it writes only the compiler's own blocked-version notification.
  */
 const AGENT_SUCCESS_GUARD = "needs.agent.result == 'success'";
+/** The dry_run of a drift workflow is a boolean, that of a cascade the string "", "true" or "false". */
 const DRIFT_DRY_RUN_GUARD = "inputs.dry_run != true";
-const DRIFT_SAFE_OUTPUTS_GUARD = `${AGENT_SUCCESS_GUARD} && ${DRIFT_DRY_RUN_GUARD}`;
-const agentSuccessGuards = ({ drift = false } = {}) => ({
+const CASCADE_DRY_RUN_GUARD = "inputs.dry_run != 'true'";
+const agentSuccessGuards = (dryRunGuard = null) => ({
   detection: { if: AGENT_SUCCESS_GUARD },
-  safe_outputs: { if: drift ? DRIFT_SAFE_OUTPUTS_GUARD : AGENT_SUCCESS_GUARD },
-  ...(drift ? { conclusion: { if: DRIFT_DRY_RUN_GUARD } } : {}),
+  safe_outputs: { if: dryRunGuard === null ? AGENT_SUCCESS_GUARD : `${AGENT_SUCCESS_GUARD} && ${dryRunGuard}` },
+  ...(dryRunGuard === null ? {} : { conclusion: { if: dryRunGuard } }),
 });
 
 // ---------------------------------------------------------------------------------------
@@ -1937,7 +1944,7 @@ function renderDrift(ctx, project) {
     },
     engine: agentEngine(ctx, hosts, audit.model),
     tools: { "web-fetch": {}, bash: driftBash(ctx, audit), edit: {} },
-    jobs: { ...agentSuccessGuards({ drift: true }), escalate_failure: driftEscalation(ctx, project, workflowId), implement_report: implementReportJob(project) },
+    jobs: { ...agentSuccessGuards(DRIFT_DRY_RUN_GUARD), escalate_failure: driftEscalation(ctx, project, workflowId), implement_report: implementReportJob(project) },
   };
   return { id: workflowId, kind: "drift", project, frontmatter, text: serializeWorkflow(frontmatter, driftBody(ctx, project)) };
 }
@@ -2122,7 +2129,7 @@ function renderImplement(ctx, project, drift) {
     },
     engine: source.engine,
     tools: source.tools,
-    jobs: { ...agentSuccessGuards({ drift: true }), escalate_failure: driftEscalation(ctx, project, workflowId) },
+    jobs: { ...agentSuccessGuards(DRIFT_DRY_RUN_GUARD), escalate_failure: driftEscalation(ctx, project, workflowId) },
   };
   return { id: workflowId, kind: "implement", project, text: serializeWorkflow(frontmatter, implementBody(ctx, project)) };
 }
@@ -2193,16 +2200,18 @@ function mechanicalPreAgentSteps(edge) {
   return [
     {
       name: "Validate revisions and record the base revision",
-      env: { UPSTREAM_SHA: expr("inputs.upstream_sha"), PREVIOUS_SHA: expr("inputs.previous_sha") },
+      env: { UPSTREAM_SHA: expr("inputs.upstream_sha"), PREVIOUS_SHA: expr("inputs.previous_sha"), DRY_RUN: expr("inputs.dry_run") },
       run: [
         "set -euo pipefail",
         "hex40='^[0-9a-f]{40}$'",
         'if ! [[ "$UPSTREAM_SHA" =~ $hex40 ]]; then echo "upstream_sha must be 40 lowercase hexadecimal characters" >&2; exit 2; fi',
         'if ! [[ "$PREVIOUS_SHA" =~ $hex40 ]]; then echo "previous_sha must be 40 lowercase hexadecimal characters" >&2; exit 2; fi',
+        'case "${DRY_RUN:-}" in ""|true|false) ;; *) echo "dry_run must be empty, true or false" >&2; exit 2 ;; esac',
         `BASE_SHA="$(git -C "$GITHUB_WORKSPACE/${down}" rev-parse HEAD)"`,
         "mkdir -p /tmp/gh-aw",
         'echo "$BASE_SHA" > /tmp/gh-aw/base-sha.txt',
         envAppendLine(edge),
+        'echo "DRY_RUN=${DRY_RUN:-}" >> "$GITHUB_ENV"',
       ].join("\n"),
     },
   ];
@@ -2251,8 +2260,27 @@ function allowedFileEre(glob) {
   return source;
 }
 
+/**
+ * The clean-tree check of a mechanical cascade. Its manifest entry has no check of its own for a commit in a dry run (an AI adaptation declares one among its
+ * verifyCommands), so this step refuses that commit as well.
+ */
+function mechanicalCleanTreeStep(edge) {
+  const [strict, ...check] = cleanTreeScript(`git -C "$GITHUB_WORKSPACE/${downstreamName(edge)}" status --porcelain`, { cascade: true }).split("\n");
+  return {
+    name: "Verify the downstream worktree is clean",
+    run: [
+      strict,
+      'if [ "${DRY_RUN:-}" = "true" ] && [ "$AGENT_HEAD_SHA" != "$BASE_SHA" ]; then',
+      '  echo "dry_run is true but the agent committed $BASE_SHA..$AGENT_HEAD_SHA" >&2',
+      "  exit 1",
+      "fi",
+      ...check,
+    ].join("\n"),
+  };
+}
+
 function allowedPathsStep(edge) {
-  const down = downstreamName(edge);
+  const git = `git -C "$GITHUB_WORKSPACE/${downstreamName(edge)}"`;
   const allowed = `^(${edge.allowedFiles.map(allowedFileEre).join("|")})$`;
   return {
     name: "Verify changed paths are covered by the allowed files",
@@ -2260,7 +2288,11 @@ function allowedPathsStep(edge) {
       "set -euo pipefail",
       // --no-renames: with rename detection (git's default) a file moved from outside the allowed files into them is listed by its destination only,
       // and the deletion of its source would go unseen
-      `changed="$(git -C "$GITHUB_WORKSPACE/${down}" diff --name-only --no-renames "$BASE_SHA" HEAD)"`,
+      `changed="$(${git} diff --name-only --no-renames "$BASE_SHA" HEAD)"`,
+      // a dry run commits nothing: what the import changed is in the worktree, where a new file is untracked and no diff lists it
+      'if [ "${DRY_RUN:-}" = "true" ]; then',
+      `  changed="$(${git} diff --name-only --no-renames "$BASE_SHA" && ${git} ls-files --others --exclude-standard)"`,
+      "fi",
       `allowed=${shArg(allowed)}`,
       "bad=0",
       "while IFS= read -r file; do",
@@ -2302,7 +2334,7 @@ function importRecordedStep(edge) {
 }
 
 function commandSteps(ctx, commands, workingDirectory) {
-  return commands.map((command) => verifyStep(ctx, command, workingDirectory));
+  return commands.map((command) => verifyStep(ctx, command, workingDirectory, { cascade: true }));
 }
 
 function helperCommand(ctx, edge, workflowId) {
@@ -2431,7 +2463,12 @@ function pollStateEnv(ctx, edge, kind) {
   if (edge.mode === "ai-adaptation") {
     env.REPO_SLUG = edge.upstreamSlug;
     env.BRANCH_NAME = edge.branchName;
-    if (kind === "finalize") env.PROVENANCE_FILE = edge.provenanceFile;
+    if (kind === "finalize") {
+      env.PROVENANCE_FILE = edge.provenanceFile;
+      // what tells an agent that had nothing to adapt from one that could not do the task: neither leaves a commit. A mechanical edge needs no such
+      // word, because its post-steps already require that the import recorded the revision.
+      env.AGENT_OUTPUT_TYPES = expr("needs.agent.outputs.output_types");
+    }
   }
   return { ...env, ...manifestEnv(ctx) };
 }
@@ -2590,7 +2627,11 @@ function mechanicalBody(ctx, edge) {
   lines.push(`3. Call \`create_pull_request\` with exactly the branch \`${edge.branchName}\`.`);
   lines.push("");
   lines.push(
-    "The variables `UPSTREAM_DIR`, `UPSTREAM_SHA`, `PREVIOUS_SHA`, `BASE_SHA` and `BRANCH_NAME` are exported for you. The verification commands run after you finish. Do not edit the upstream checkout, and do not publish branches yourself: the pull request is created only by the safe output.",
+    "When `$DRY_RUN` is `true`, do only the first action: do not commit, do not call `create_pull_request`, and call `noop` instead, with one line on what the import changed.",
+  );
+  lines.push("");
+  lines.push(
+    "The variables `UPSTREAM_DIR`, `UPSTREAM_SHA`, `PREVIOUS_SHA`, `BASE_SHA`, `BRANCH_NAME` and `DRY_RUN` are exported for you. The verification commands run after you finish. Do not edit the upstream checkout, and do not publish branches yourself: the pull request is created only by the safe output.",
   );
   const pack = memoryPackPathOf(edge.memoryPack);
   if (pack !== null) {
@@ -2758,8 +2799,12 @@ function aiBody(ctx, edge) {
   lines.push("");
   lines.push("## Rules");
   lines.push("");
-  lines.push("- When no adaptation is required, leave the worktree clean and make no commit, so the run ends without a pull request.");
-  lines.push(`- When the dispatch input \`dry_run\` is \`true\`, do not run ${"`" + gitCommand("commit") + "`"} and do not call \`create_pull_request\`.`);
+  lines.push(
+    "- When no adaptation is required, leave the worktree clean, make no commit and call the `noop` tool with the reason, so the run ends without a pull request and the revision counts as handled. When something keeps you from doing the task (a command that fails, a tool or a file that is missing), do not call `noop`: report it, so that the run fails and the revision is tried again.",
+  );
+  lines.push(
+    `- When the dispatch input \`dry_run\` is \`true\`, do not run ${"`" + gitCommand("commit") + "`"} and do not call \`create_pull_request\`. Call \`noop\` instead, with one line on what the pull request would have held.`,
+  );
   lines.push("- Do not edit anything under `upstream/`. The pull request is created only through the safe output; do not publish branches yourself.");
   lines.push("- The shell of this workflow refuses a redirection or a heredoc; write files with the edit tool.");
   return lines.join("\n");
@@ -2815,7 +2860,7 @@ function renderCascade(ctx, edge) {
     frontmatter["post-steps"] = [
       shaHandOffStep(edge),
       uploadShasStep(),
-      { name: "Verify the downstream worktree is clean", run: cleanTreeScript(`git -C "$GITHUB_WORKSPACE/${down}" status --porcelain`) },
+      mechanicalCleanTreeStep(edge),
       allowedPathsStep(edge),
       importRecordedStep(edge),
       ...commandSteps(ctx, edge.buildCommands, down),
@@ -2839,7 +2884,7 @@ function renderCascade(ctx, edge) {
   };
   const bash = bashTool(ctx, [...(mechanical ? MECHANICAL_BASH : AI_CASCADE_BASH), ...importWords, ...(edge.agentSandbox?.bashCommands ?? [])]);
   frontmatter.tools = mechanical ? { bash } : { bash, edit: {} };
-  frontmatter.jobs = { ...agentSuccessGuards(), ...cascadeJobs(ctx, edge) };
+  frontmatter.jobs = { ...agentSuccessGuards(CASCADE_DRY_RUN_GUARD), ...cascadeJobs(ctx, edge) };
   return {
     id: workflowId,
     kind: mechanical ? "mechanical" : "ai",

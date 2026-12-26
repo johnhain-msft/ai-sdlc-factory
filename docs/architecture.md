@@ -79,6 +79,10 @@ An **AI-adaptation** edge captures evidence first: the upstream diff, the output
 
 After the agent job, two plain jobs finish the run: `finalize_poll_state` verifies that the pull request on the edge's branch records the target commit and updates the state, and `escalate_failure` records a failure and opens the deduplicated failure issue. Each of them ends with a step that needs neither node nor the factory: when the install or the script before it failed, it opens or updates the same issue with `gh` and `jq`.
 
+A run of an AI-adaptation edge that commits nothing is a no-op only when the agent says so by calling `noop`. When the agent reported instead that it could not do the task (`report_incomplete`, or a missing tool or missing data), `finalize_poll_state` counts one failure of the target and opens the failure issue, and the router dispatches the same commit again.
+
+**Dry runs.** A cascade workflow that is dispatched by hand with `dry_run` set to `true` publishes nothing: no branch, pull request, issue or state change, whatever the agent does, because `safe_outputs`, `conclusion`, `finalize_poll_state` and `escalate_failure` do not run. The agent leaves its changes in the worktree without a commit, and the steps after it check them there (the allowed files of a mechanical edge, the immutable gates of an AI-adaptation edge, and your build and verify commands), so the result of the agent job is the result of the dry run.
+
 ## The GitHub App
 
 The fleet acts through a GitHub App, never through a person's token. `sdlc-bootstrap` registers it (or uses one that you already have, through `APP_CLIENT_ID` and `APP_PRIVATE_KEY`), checks that it holds nothing beyond the ceiling below, and checks that it is installed with those permissions on the orchestrator repository, on every project with an enabled upkeep, on every downstream of an edge and, for a private factory, on the factory repository. An upstream-only repository on an account without an installation is a warning.

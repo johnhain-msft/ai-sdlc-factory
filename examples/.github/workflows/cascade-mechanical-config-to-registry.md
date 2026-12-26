@@ -71,15 +71,18 @@ pre-agent-steps:
     env:
       UPSTREAM_SHA: ${{ inputs.upstream_sha }}
       PREVIOUS_SHA: ${{ inputs.previous_sha }}
+      DRY_RUN: ${{ inputs.dry_run }}
     run: |-
       set -euo pipefail
       hex40='^[0-9a-f]{40}$'
       if ! [[ "$UPSTREAM_SHA" =~ $hex40 ]]; then echo "upstream_sha must be 40 lowercase hexadecimal characters" >&2; exit 2; fi
       if ! [[ "$PREVIOUS_SHA" =~ $hex40 ]]; then echo "previous_sha must be 40 lowercase hexadecimal characters" >&2; exit 2; fi
+      case "${DRY_RUN:-}" in ""|true|false) ;; *) echo "dry_run must be empty, true or false" >&2; exit 2 ;; esac
       BASE_SHA="$(git -C "$GITHUB_WORKSPACE/asset-registry" rev-parse HEAD)"
       mkdir -p /tmp/gh-aw
       echo "$BASE_SHA" > /tmp/gh-aw/base-sha.txt
       { echo "BASE_SHA=$BASE_SHA"; echo "UPSTREAM_SHA=$UPSTREAM_SHA"; echo "PREVIOUS_SHA=$PREVIOUS_SHA"; echo "BRANCH_NAME=sdlc/cascade-config-to-registry"; echo "UPSTREAM_DIR=$GITHUB_WORKSPACE/upstream/config-kit"; } >> "$GITHUB_ENV"
+      echo "DRY_RUN=${DRY_RUN:-}" >> "$GITHUB_ENV"
 post-steps:
   - name: Record the base and head revisions
     run: |-
@@ -100,6 +103,11 @@ post-steps:
   - name: Verify the downstream worktree is clean
     run: |-
       set -euo pipefail
+      if [ "${DRY_RUN:-}" = "true" ] && [ "$AGENT_HEAD_SHA" != "$BASE_SHA" ]; then
+        echo "dry_run is true but the agent committed $BASE_SHA..$AGENT_HEAD_SHA" >&2
+        exit 1
+      fi
+      if [ "${DRY_RUN:-}" = "true" ] && [ "$AGENT_HEAD_SHA" = "$BASE_SHA" ]; then exit 0; fi
       status="$(git -C "$GITHUB_WORKSPACE/asset-registry" status --porcelain)"
       if [ -n "$status" ]; then
         echo "worktree is not clean:" >&2
@@ -110,6 +118,9 @@ post-steps:
     run: |-
       set -euo pipefail
       changed="$(git -C "$GITHUB_WORKSPACE/asset-registry" diff --name-only --no-renames "$BASE_SHA" HEAD)"
+      if [ "${DRY_RUN:-}" = "true" ]; then
+        changed="$(git -C "$GITHUB_WORKSPACE/asset-registry" diff --name-only --no-renames "$BASE_SHA" && git -C "$GITHUB_WORKSPACE/asset-registry" ls-files --others --exclude-standard)"
+      fi
       allowed='^(assets/.*|governance/upstream-provenance\.json|\.github/CODEOWNERS)$'
       bad=0
       while IFS= read -r file; do
@@ -201,7 +212,9 @@ jobs:
   detection:
     if: needs.agent.result == 'success'
   safe_outputs:
-    if: needs.agent.result == 'success'
+    if: needs.agent.result == 'success' && inputs.dry_run != 'true'
+  conclusion:
+    if: inputs.dry_run != 'true'
   finalize_poll_state:
     needs:
       - agent
@@ -561,4 +574,6 @@ git commit -m "chore(cascade): import config-kit $UPSTREAM_SHA"
 
 3. Call `create_pull_request` with exactly the branch `sdlc/cascade-config-to-registry`.
 
-The variables `UPSTREAM_DIR`, `UPSTREAM_SHA`, `PREVIOUS_SHA`, `BASE_SHA` and `BRANCH_NAME` are exported for you. The verification commands run after you finish. Do not edit the upstream checkout, and do not publish branches yourself: the pull request is created only by the safe output.
+When `$DRY_RUN` is `true`, do only the first action: do not commit, do not call `create_pull_request`, and call `noop` instead, with one line on what the import changed.
+
+The variables `UPSTREAM_DIR`, `UPSTREAM_SHA`, `PREVIOUS_SHA`, `BASE_SHA`, `BRANCH_NAME` and `DRY_RUN` are exported for you. The verification commands run after you finish. Do not edit the upstream checkout, and do not publish branches yourself: the pull request is created only by the safe output.

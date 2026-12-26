@@ -140,6 +140,32 @@ test("AC68/AC72: a stale bundle (a provenance bump committed without the rebuilt
   }
 });
 
+test("a dry run leaves its adaptation uncommitted: the clean-tree check accepts the edits then and only then", () => {
+  const CLEAN = /status --porcelain/;
+  const edit = (run, text = "an edit of the agent\n") => fs.writeFileSync(path.join(run.downstream, "README.md"), text);
+  for (const spec of AI) {
+    const dry = idle(spec, { inputs: { dry_run: "true" } });
+    try {
+      edit(dry);
+      const accepted = check(dry, spec, CLEAN);
+      assert.equal(accepted.status, 0, `${spec.id}: ${accepted.stderr}`);
+      // a commit is refused by the edge's own check for it (AC28), so here the usual rule holds again: nothing may be left beside it
+      commitInDownstream(dry, { "committed.txt": "a commit of the agent\n" });
+      edit(dry, "an edit after the commit\n");
+      assert.equal(check(dry, spec, CLEAN).status, 1, `${spec.id}: edits beside a commit`);
+    } finally {
+      dry.cleanup();
+    }
+  }
+  const real = idle(CONTENT, { inputs: { dry_run: "false" } });
+  try {
+    edit(real);
+    assert.equal(check(real, CONTENT, CLEAN).status, 1, "dry_run false is no dry run");
+  } finally {
+    real.cleanup();
+  }
+});
+
 test("AC20: the helper step is the exact command of each workflow, and an edit to a locked file makes it exit 1, names the file and stops the post-steps there", () => {
   for (const spec of AI) {
     assert.equal(named(spec, /verify-immutable-gates/).run, HELPER(spec), spec.id);

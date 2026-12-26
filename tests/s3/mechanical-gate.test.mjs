@@ -46,13 +46,13 @@ const baseFiles = () => Object.fromEntries(Object.entries({ ...baseline, ...reci
 const recorded = () => Object.fromEntries(Object.entries(recipe.recordedProvenance).map(([file, content]) => [file, fill(content)]));
 
 /** A job: the downstream and the upstream checkouts exist and the pre-agent step has run on them. */
-function job({ npmRules = [] } = {}) {
+function job({ npmRules = [], dryRun = "" } = {}) {
   const sandbox = new BashSandbox();
   const bin = createStubBin({ npm: { rules: [...npmRules, { match: ".*", code: 0 }] }, npx: { rules: [{ match: ".*", code: 0 }] } });
   bin.shim("jq", fixture("..", "helpers", "jq-shim.mjs"));
   const base = sandbox.revision(downstreamName, baseFiles());
   const upstreamHead = sandbox.revision(`upstream/${upstreamName}`, { "README.md": "the upstream\n" });
-  const pre = sandbox.run(PRE_AGENT, { UPSTREAM_SHA: UPSTREAM, PREVIOUS_SHA: PREVIOUS });
+  const pre = sandbox.run(PRE_AGENT, { UPSTREAM_SHA: UPSTREAM, PREVIOUS_SHA: PREVIOUS, DRY_RUN: dryRun });
   assert.equal(pre.status, 0, pre.stderr);
   const afterPreAgent = fs.readFileSync(sandbox.envFile, "utf8");
   const j = {
@@ -143,7 +143,7 @@ test("AC56 AC57 on a clean commit confined to public/docs the post-steps all exi
 
   // the first step appends the revisions; every step after it was handed the five variables of the pre-agent step and the two of the first step, and nothing else of the job
   const first = outcomes[0].env;
-  assert.deepEqual(Object.keys(first), ["BASE_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR", "AGENT_HEAD_SHA"]);
+  assert.deepEqual(Object.keys(first), ["BASE_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR", "DRY_RUN", "AGENT_HEAD_SHA"]);
   for (const outcome of outcomes.slice(1).filter((entry) => entry.env)) {
     for (const name of ["BASE_SHA", "AGENT_HEAD_SHA", "UPSTREAM_SHA", "PREVIOUS_SHA", "BRANCH_NAME", "UPSTREAM_DIR"]) assert.notEqual(outcome.env[name], "", `${outcome.name}: ${name}`);
   }
@@ -308,6 +308,65 @@ test("AC62 no commit and an import that recorded the revision already is a succe
   assert.equal(failed(outcomes), undefined, JSON.stringify(failed(outcomes)));
   const shas = JSON.parse(fs.readFileSync(path.join(j.sandbox.artifacts, "cascade-shas.json"), "utf8"));
   assert.equal(shas.baseSha, shas.headSha);
+}));
+
+// ---- a dry run: the import is checked in the worktree, and nothing is committed ----------------------------------------------------------------------
+
+/** What the import of a dry run leaves: the files of a recipe entry in the worktree, uncommitted. */
+function leaveUncommitted(j, { set = {}, remove = [], recordsProvenance = true }) {
+  const files = { ...set, ...(recordsProvenance ? recorded() : {}) };
+  for (const [file, content] of Object.entries(files)) {
+    const target = j.sandbox.path(`${downstreamName}/${file}`);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, fill(content));
+  }
+  for (const file of remove) fs.rmSync(j.sandbox.path(`${downstreamName}/${file}`));
+}
+
+test("a dry run whose import stays uncommitted inside the allowed paths passes every post-step, new and deleted files included, and the build and check commands run on it", withJob({ dryRun: "true" }, (j) => {
+  leaveUncommitted(j, { set: { ...recipe.agentCommits["clean-import"].set, "public/docs/new.json": "{}\n" }, remove: ["public/docs/obsolete.json"] });
+  const outcomes = j.runPostSteps();
+  assert.equal(failed(outcomes), undefined, JSON.stringify(failed(outcomes)));
+  assert.equal(outcomes.length, POST_STEPS.length);
+  assert.deepEqual(j.buildCalls().map((call) => [call.tool, ...call.args]), INVOCATIONS);
+  assert.equal(j.sandbox.git(downstreamName, "rev-parse", "HEAD"), j.base, "nothing was committed");
+}));
+
+test("a dry run still refuses an import that touches a path outside the allowed files: a changed, a new and a deleted file are each named", withJob({ dryRun: "true" }, (j) => {
+  for (const [label, change, named] of [
+    ["a changed file", { set: { "keep.txt": "changed\n" } }, "keep.txt"],
+    ["a new file", { set: { "stray.txt": "left behind\n" } }, "stray.txt"],
+    ["a deleted file", { remove: ["keep.txt"] }, "keep.txt"],
+  ]) {
+    j.reset();
+    leaveUncommitted(j, change);
+    const outcomes = j.runPostSteps();
+    assert.equal(failed(outcomes)?.name, ALLOWED_CHECK, label);
+    assert.ok(failed(outcomes).stderr.includes(`path outside the allowed files: ${named}`), `${label}: ${failed(outcomes).stderr}`);
+    assert.equal(j.toolCalls().length, 0, label);
+  }
+}));
+
+test("a dry run that left a commit, or whose import recorded nothing, fails", withJob({ dryRun: "true" }, (j) => {
+  const head = j.commit("clean-import");
+  const committed = failed(j.runPostSteps());
+  assert.equal(committed?.name, CLEAN_CHECK);
+  assert.ok(committed.stderr.includes(`dry_run is true but the agent committed ${j.base}..${head}`), committed.stderr);
+  j.reset();
+  leaveUncommitted(j, { set: recipe.agentCommits["clean-import"].set, recordsProvenance: false });
+  assert.equal(failed(j.runPostSteps())?.name, IMPORT_CHECK);
+}));
+
+test("dry_run false is no dry run: an uncommitted import fails the clean-tree check, and a dry_run that is none of the three values stops the job before the agent", withJob({ dryRun: "false" }, (j) => {
+  leaveUncommitted(j, recipe.agentCommits["clean-import"]);
+  assert.equal(failed(j.runPostSteps())?.name, CLEAN_CHECK);
+  for (const value of ["True", "yes", "true\nINJECTED=1"]) {
+    j.sandbox.writeEnv("");
+    const refused = j.sandbox.run(PRE_AGENT, { UPSTREAM_SHA: UPSTREAM, PREVIOUS_SHA: PREVIOUS, DRY_RUN: value });
+    assert.equal(refused.status, 2, JSON.stringify(value));
+    assert.match(refused.stderr, /dry_run must be empty, true or false/);
+    assert.equal(fs.readFileSync(j.sandbox.envFile, "utf8"), "", `nothing was exported for ${JSON.stringify(value)}`);
+  }
 }));
 
 // ---- AC46: what finalize_poll_state does with the artifact -----------------------------------------------------------------------------------------

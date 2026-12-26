@@ -87,7 +87,7 @@ test("AC32: pre-agent-steps is one read-only step that validates the two revisio
   const steps = frontmatter["pre-agent-steps"];
   assert.equal(steps.length, 1);
   const [step] = steps;
-  assert.deepEqual(step.env, { UPSTREAM_SHA: "${{ inputs.upstream_sha }}", PREVIOUS_SHA: "${{ inputs.previous_sha }}" });
+  assert.deepEqual(step.env, { UPSTREAM_SHA: "${{ inputs.upstream_sha }}", PREVIOUS_SHA: "${{ inputs.previous_sha }}", DRY_RUN: "${{ inputs.dry_run }}" });
   const run = step.run;
   const append = '{ echo "BASE_SHA=$BASE_SHA"; echo "UPSTREAM_SHA=$UPSTREAM_SHA"; echo "PREVIOUS_SHA=$PREVIOUS_SHA"; echo "BRANCH_NAME=sdlc/cascade-docs-to-hub"; echo "UPSTREAM_DIR=$GITHUB_WORKSPACE/upstream/docs-site"; } >> "$GITHUB_ENV"';
   for (const text of [
